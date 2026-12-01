@@ -1,0 +1,38 @@
+name: modseq-truncation-without-qresync
+description: >
+  modseq-truncation on Gmail, which offers CONDSTORE but not QRESYNC. The foreground worker's
+  CHANGEDSINCE request is limited, so it leaves the stored HIGHESTMODSEQ behind for the
+  background pass to catch up. Without QRESYNC the background pass never asks for changes by
+  modseq; its deep scan reconciles every message instead, and must then record the
+  HIGHESTMODSEQ from the STATUS it took before the scan. Otherwise the gap never closes and
+  every later IDLE wake repeats the same limited request (Mailspring-Sync #208). Two flag
+  changes on each of 2100 messages open a gap past MODSEQ_TRUNCATION_THRESHOLD (4000) while
+  keeping the engine log under its 5 MB rotation, which the harness does not follow.
+source: "SyncWorker.cpp syncFolderChangesViaCondstore (if (!limited)); syncNow's non-QRESYNC branch (timeForDeepScan)"
+servers:
+  - {fake: gmail}
+mailboxes:
+  INBOX: {messages: {count: 2100, age_days: 120}}    # past maxAgeForBodySync (90 days)
+steps:
+  - wait: {quiescent: true, timeout: 300}
+  - restart:
+      timeout: 300
+      before:
+        - server.flags: {mailbox: INBOX, uids: "1:2100", add: ["\\Flagged"], per_message: true}
+        - server.flags: {mailbox: INBOX, uids: "1:2100", remove: ["\\Seen"], per_message: true}
+  - wait: {log: "request limited to", timeout: 120}
+  - wait: {quiescent: true, timeout: 200}
+  - force_scans: {timeout: 300}
+  # The fake's HIGHESTMODSEQ is 2101 after populating and 6301 after the 4200 changes.
+  - assert: {folder_status: {"[Gmail]/All Mail": {highestmodseq: {min: 6301}}}}
+  # The next IDLE wake asks from the recorded modseq and sees only this change. The log's
+  # count of limited requests is not asserted: force_scans also wakes IDLE, racing the scan.
+  - server.flags: {mailbox: INBOX, uids: "2000", add: ["\\Answered"]}
+  - wait: {log: "Changes since HMODSEQ \\d+: 1 changed", timeout: 120}
+  - wait: {quiescent: true, timeout: 200}
+expect:
+  folder_status: {"[Gmail]/All Mail": {busy: false, syncedMinUID: 1, highestmodseq: {min: 6302}}}
+  db_matches_server: {flags: true}
+  counts: {"[Gmail]/All Mail": 2100}
+  stable: {passes: 1}
+  running: true
