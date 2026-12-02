@@ -331,6 +331,7 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | migration-from-pre-placements-db | V10 migration of an 0df7864 database + a DB caught mid-sweep | fake, dovecot |
 | heavy-fetch-truncation-backlog | #140 1024-header truncation and draining-backlog back-off | fake, dovecot |
 | modseq-truncation | CHANGEDSINCE gap > MODSEQ_TRUNCATION_THRESHOLD bounds the request to the newest UIDs | fake, dovecot |
+| modseq-truncation-without-qresync | Gmail (CONDSTORE, no QRESYNC): the deep scan records the HIGHESTMODSEQ a limited request left behind, so the next IDLE wake is not limited again (#208) | fake |
 | mid-pass-foreground-tombstone | foreground VANISHED while the background's stale FETCH of INBOX is in flight; no resurrection | fake ×2 |
 | trash-two-placements-without-uidplus | trash of INBOX+Sent copies without COPYUID (dest-fetch fallback) | fake |
 | undo-move-restores-placements | sourceFolderIds move of one copy, and trash of an unread and a read copy, each undone via restorePlacements to the copy's own folder | fake ×2, dovecot ×2 |
