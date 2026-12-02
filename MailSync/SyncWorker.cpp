@@ -744,8 +744,8 @@ bool SyncWorker::syncNow()
                 }
                 localStatus[LS_LAST_SHALLOW] = time(0);
                 localStatus[LS_UIDNEXT] = remoteUidnext;
-                // Only this records the modseq a limited CHANGEDSINCE left behind (#208). The scan read
-                // every flag after STATUS; what a truncated one skips is new mail, which goes by UID.
+                // Only this records the modseq a limited CHANGEDSINCE left behind (#208). The scan read every
+                // flag after STATUS; UIDs a truncated scan defers are found again by comparing flags, not modseq.
                 localStatus[LS_HIGHESTMODSEQ] = remoteStatus.highestModSeqValue();
                 // Only mark the deep scan done if it got through the backlog. Otherwise keep
                 // scanning on subsequent iterations instead of waiting out DEEP_SCAN_INTERVAL
