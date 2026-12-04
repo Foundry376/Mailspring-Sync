@@ -186,6 +186,7 @@ class MailsyncProcess:
         verbose: bool = True,
         identity: Optional[dict] = None,
         env: Optional[dict] = None,
+        args: Optional[list] = None,
     ):
         self.account = account
         self.work_dir = Path(work_dir)
@@ -194,6 +195,7 @@ class MailsyncProcess:
         self.verbose = verbose
         self.identity = identity
         self.extra_env = env or {}
+        self.extra_args = args or []
         self.binary = self._launchable_binary(Path(binary).resolve() if binary else find_binary())
         self.proc: Optional[subprocess.Popen] = None
         self.state = ProcessState()
@@ -265,6 +267,7 @@ class MailsyncProcess:
         args = [str(self.binary), "--mode", "sync"]
         if self.verbose:
             args.append("--verbose")
+        args += self.extra_args
         args += ["--identity", self._identity_arg(), "--account", json.dumps(self.account)]
         self._t0 = time.monotonic()
         self.proc = subprocess.Popen(

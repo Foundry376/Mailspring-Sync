@@ -1,0 +1,35 @@
+name: body-sync-window-unlimited
+description: >
+  With --body-sync-days 0 the engine downloads the body of every message, however old, and
+  the cache cleanup purges none of them. The bodies are found by walking each folder's copies
+  by UID, 30 at a time, and the walk remembers the UIDs it found stored, so a message filed
+  later with an old date (a new UID) is still fetched.
+source: SyncWorker::findMissingBodiesByUID
+servers:
+  - {fake: dovecot}
+args: [--body-sync-days, 0]
+mailboxes:
+  INBOX:
+    messages: {count: 2, attachment: [report.bin, "0123456789abcdef0123456789abcdef"], age_days: 4000}
+  Archive:
+    messages: {count: 70, age_days: 4000}
+steps:
+  - wait: quiescent
+  - assert: {files: {INBOX: {1: true, 2: true}}}
+  - server.append: {mailbox: Archive, messages: {count: 1, attachment: [late.bin, "0123456789abcdef0123456789abcdef"], age_days: 5000}}
+  - sync: {}
+  - wait: {quiescent: true}
+  - assert: {files: {Archive: {71: true}}}
+  - restart:
+      before:
+        - db.sql: "UPDATE MessageBody SET fetchedAt = datetime('now', '-20 days')"
+  - wait: quiescent
+  # force_scans zeroes lastCleanup and runs a sync pass, whose cleanup sets it again.
+  - force_scans: {keys: [lastCleanup]}
+  - wait: {expect: {folder_status: {INBOX: {lastCleanup: {min: 1}}, Archive: {lastCleanup: {min: 1}}}}, timeout: 60}
+expect:
+  files: {INBOX: {1: true, 2: true}, Archive: {71: true}}
+  folder_status: {INBOX: {bodiesPresent: 2, bodiesWanted: 2}, Archive: {bodiesPresent: 71, bodiesWanted: 71}}
+  log_absent: ["[1-9][0-9]* message bodies deleted from local cache"]
+  db_matches_server: {}
+  running: true
