@@ -1520,10 +1520,31 @@ class ScenarioRun:
         stray = [m for d in self.ms.deltas("ProcessSearchResult") for m in d.models if not m.get("id")]
         return [f"cancel produced results {stray}"] if stray else []
 
-    def expect_search_not_done(self, labels) -> list:
-        """[label, ...]: those searches were superseded, so the engine never finished them."""
-        return [f"search {label} reported done: {self._search_result(self.labels[label])}"
-                for label in labels if self._search_result(self.labels[label]) is not None]
+    def expect_search_superseded(self, labels) -> list:
+        """[label, ...]: those searches were superseded or cancelled, so their one final
+        ProcessSearchResult reports `error: "superseded"`."""
+        out = []
+        for label in labels:
+            got = self._search_result(self.labels[label])
+            if got is None or got.get("error") != "superseded":
+                out.append(f"search {label}: final result {got}, expected error 'superseded'")
+        return out
+
+    def expect_search_done_once(self, arg) -> list:
+        """Every search the scenario sent shows `done` exactly once in the streamed output.
+        This checks the stream, not how often the engine emitted: results of one search queued
+        before the stream flushes merge into one (DeltaStreamItem::upsertModelJSON), so two
+        terminal results close together would show as one. It catches a search that never
+        reports done, or one that reports it in two flushes."""
+        out = []
+        for label, search_id in self.labels.items():
+            if not isinstance(search_id, str) or not search_id.startswith("search-"):
+                continue
+            n = sum(1 for d in self.ms.deltas("ProcessSearchResult") for m in d.models
+                    if m.get("id") == search_id and m.get("done"))
+            if n != 1:
+                out.append(f"search {label}: reported done {n} times")
+        return out
 
     def expect_deltas(self, arg: dict) -> list:
         out = []

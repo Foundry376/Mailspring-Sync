@@ -55,6 +55,9 @@ struct FetchProgress {
 // Runs "search-remote" requests against the IMAP server on a connection of its own, so a
 // search never waits behind a sync pass or interrupts IDLE. Requests are served one at a
 // time and a newer request supersedes the one in flight: the user has moved on from it.
+// Every request with a non-empty string searchId (one without is ignored) ends in exactly
+// one result with `done`; one superseded, queued or running, or cancelled with
+// "search-remote-cancel" ends with `error: "superseded"`.
 class SearchWorker {
     shared_ptr<Account> account;
     MailStore * store;
@@ -90,6 +93,7 @@ public:
 
 private:
     bool superseded(uint64_t gen);
+    bool finish(uint64_t gen);
     void perform(const json & request, uint64_t gen);
     void connect();
     void disconnect();
@@ -105,6 +109,7 @@ private:
     json resultJSON(string searchId, SearchResults & results, size_t limit, const json & errors,
                     string phase, const FetchProgress & progress, bool done);
     void emitFailure(string searchId, uint64_t gen, string error);
+    void emitSuperseded(string searchId);
     void emit(const json & result);
 };
 

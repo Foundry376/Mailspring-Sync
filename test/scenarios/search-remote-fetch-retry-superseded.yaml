@@ -2,7 +2,7 @@ name: search-remote-fetch-retry-superseded
 description: >
   A newer search arriving while a refused batch is being retried one message at a time stops
   the retry between messages, as it stops the batches: the first search fetches no further
-  message and never reports done, and the one body it stored stays, so the second search
+  message and reports done as superseded, and the one body it stored stays, so the second search
   counts it as stored and fetches the other two. The server holds the first single fetch for
   three seconds so the second request lands mid-retry.
 source: "MailSync/SearchWorker.cpp (fetchCandidates, superseded); the review of Mailspring-Sync #184"
@@ -21,7 +21,8 @@ steps:
     as: second
   - wait: {log: 'Search search-\d+-1: fetched 2 message\(s\) .* 3 of 3 stored', timeout: 30}
 expect:
-  search_not_done: [first]
+  search_superseded: [first]
+  search_done_once: {}
   search:
     second: {candidates: 3, fetched: 3, skipped: 0, phase: done}
   log_count:
