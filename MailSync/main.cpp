@@ -182,8 +182,10 @@ struct LoginRejections {
     time_t last = 0;
 };
 
-// Returns the seconds to wait before retrying, or -1 if the exception should be handled as usual.
-static int retryDelayAfterLoginRejected(SyncException & ex, SyncWorker & worker, LoginRejections & rejections) {
+// Logs a refused login and returns the seconds to wait before retrying it, or -1 if the exception
+// should be handled as usual. A refusal coded UNAVAILABLE is rewritten in `ex` to ErrorConnection,
+// so the caller handles it as an unreachable server.
+static int handleLoginRejected(SyncException & ex, SyncWorker & worker, LoginRejections & rejections) {
     if (ex.key != "ErrorAuthentication") {
         return -1;
     }
@@ -234,7 +236,7 @@ void runForegroundSyncWorker() {
             SharedDeltaStream()->endConnectionError(fgWorker->account->id());
         } catch (SyncException & ex) {
             exceptions::logCurrentExceptionWithStackTrace();
-            int retryDelay = retryDelayAfterLoginRejected(ex, *fgWorker, loginRejections);
+            int retryDelay = handleLoginRejected(ex, *fgWorker, loginRejections);
             if (retryDelay >= 0) {
                 sleepBeforeRetryingLogin(retryDelay);
                 continue;
@@ -308,7 +310,7 @@ void runBackgroundSyncWorker() {
 
         } catch (SyncException & ex) {
             exceptions::logCurrentExceptionWithStackTrace();
-            int retryDelay = retryDelayAfterLoginRejected(ex, *bgWorker, loginRejections);
+            int retryDelay = handleLoginRejected(ex, *bgWorker, loginRejections);
             if (retryDelay >= 0) {
                 sleepBeforeRetryingLogin(retryDelay);
                 continue;

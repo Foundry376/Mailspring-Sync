@@ -568,7 +568,7 @@ class ScenarioRun:
         elif op == "reject":
             pass  # only meaningful with `at` on the fake, which answers the hooked command NO
         elif op == "clear_hooks":
-            s.imap.clear_hooks()  # hooks exist on the fake only
+            s.clear_hooks()
         elif op == "desync":
             pass  # only meaningful with `at` on the fake: that session answers every further command BAD
         elif op == "smtp_hold":

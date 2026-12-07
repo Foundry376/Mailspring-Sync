@@ -1239,7 +1239,10 @@ class FakeImapServer:
                 fired = fn(session, a, b) is not False
             finally:
                 if once and fired:
-                    self.hooks[name].remove((fn, once))
+                    try:
+                        self.hooks[name].remove((fn, once))
+                    except ValueError:
+                        pass  # clear_hooks ran while it fired
 
     def start(self):
         srv = self

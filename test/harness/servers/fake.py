@@ -207,6 +207,9 @@ class FakeServer(Server):
                 for mb, uids in t.items()}
 
     # fake-only scripting
+    def clear_hooks(self):
+        self.imap.clear_hooks()
+
     def at(self, hook: str, fn, once: bool = True, session: Optional[str] = None,
            command: Optional[str] = None, mailbox: Optional[str] = None, nth: int = 1):
         """Run fn(session) at a protocol moment: idle_start, idle_tick, before_fetch_body,
