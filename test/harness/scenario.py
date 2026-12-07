@@ -567,6 +567,8 @@ class ScenarioRun:
             pass  # with `at` + `delay`: holds one reply without changing the server
         elif op == "reject":
             pass  # only meaningful with `at` on the fake, which answers the hooked command NO
+        elif op == "clear_hooks":
+            s.clear_hooks()
         elif op == "desync":
             pass  # only meaningful with `at` on the fake: that session answers every further command BAD
         elif op == "smtp_hold":

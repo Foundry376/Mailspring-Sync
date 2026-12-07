@@ -1228,6 +1228,10 @@ class FakeImapServer:
     def add_hook(self, name: str, fn: Callable, once: bool = False):
         self.hooks.setdefault(name, []).append((fn, once))
 
+    def clear_hooks(self):
+        for hooks in self.hooks.values():
+            del hooks[:]
+
     def fire(self, name: str, session, a, b):
         for fn, once in list(self.hooks.get(name, [])):
             fired = True
@@ -1235,7 +1239,10 @@ class FakeImapServer:
                 fired = fn(session, a, b) is not False
             finally:
                 if once and fired:
-                    self.hooks[name].remove((fn, once))
+                    try:
+                        self.hooks[name].remove((fn, once))
+                    except ValueError:
+                        pass  # clear_hooks ran while it fired
 
     def start(self):
         srv = self

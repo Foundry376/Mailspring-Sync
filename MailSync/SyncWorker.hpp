@@ -65,6 +65,7 @@ public:
     SyncWorker(shared_ptr<Account> account);
     void configure();
     string lastLoginResponse();
+    string lastLoginResponseCode();
     void disconnect();
 
 #pragma mark Foreground Worker

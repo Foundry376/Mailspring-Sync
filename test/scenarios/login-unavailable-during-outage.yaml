@@ -1,0 +1,60 @@
+name: login-unavailable-during-outage
+description: >
+  While a server cannot check passwords, as when its user database is down during a reboot,
+  it answers every login NO [UNAVAILABLE] (RFC 5530 section 3). That is no verdict on the
+  credentials, so the engine handles it as an unreachable server: it reports the account
+  offline and keeps retrying however many logins are refused, where the third refusal of a
+  password exits and counts toward the client marking the account as needing
+  re-authentication. Each retry uses a new connection, so the first login after the server
+  is back succeeds even though the reboot closed every connection. A refusal without the
+  code is still counted as one afterwards.
+source: >
+  Foundry376/Mailspring#3103: a 4-minute reboot of a Dovecot server left an account flagged
+  for re-authentication for two weeks. The reply is Dovecot 2.3.21's to a login while its
+  SQL user database refuses connections.
+servers:
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 5}
+setup:
+  - server.reject: {at: {hook: before_command, command: "^LOGIN", every: true}, code: UNAVAILABLE, text: "Temporary authentication failure. [imap1:2026-11-16 22:44:11]"}
+  # RFC 3501 section 9: response codes are case-insensitive. Armed last, so it answers the first login.
+  - server.reject: {at: {hook: before_command, command: "^LOGIN"}, code: unavailable, text: "Temporary authentication failure. [imap1:2026-11-16 22:44:11]"}
+steps:
+  - wait: {seconds: 3}
+  - client.wake: {}
+  - wait: {seconds: 3}
+  - client.wake: {}
+  - wait: {seconds: 3}
+  - client.wake: {}
+  # Only the background worker logs in before the first pass completes, and the third
+  # refusal of a password would end it.
+  - wait: {log: "^-X Login rejected", count: 4, timeout: 180}
+  - assert:
+      running: true
+      connection_error: {reported: true}
+      log_absent: ["^--sleeping \\d+s before retrying login"]
+  - server.clear_hooks: {}
+  - server.drop_connections: {}
+  - client.wake: {}
+  # One wake: a login sent on a connection the reboot closed would use it up and wait out 120 s.
+  - wait: {counts: {INBOX: 5}, timeout: 20}
+  - wait: {quiescent: true, timeout: 60}
+  - assert: {connection_error: {cleared: true}}
+  # One refusal without the code for each worker, the background one having seen the code before.
+  - server.reject: {at: {hook: before_command, command: "^LOGIN", nth: 1}, text: "Authentication failed."}
+  - server.reject: {at: {hook: before_command, command: "^LOGIN", nth: 2}, text: "Authentication failed."}
+  - server.drop_connections: {}
+  - client.wake: {}
+  - wait: {seconds: 2}
+  - client.wake: {}
+  - wait: {log: "^--sleeping 30s before retrying login", count: 2}
+  - wait: {quiescent: true, timeout: 60}
+expect:
+  running: true
+  # One login when it starts and one for each wake.
+  log_count:
+    "^-X Login rejected: \\[UNAVAILABLE\\] Temporary authentication failure": {min: 4, max: 4}
+    "^-X Login rejected: Authentication failed": {min: 2, max: 2}
+  counts: {INBOX: 5}
+  db_matches_server: {}
