@@ -187,7 +187,16 @@ static int retryDelayAfterLoginRejected(SyncException & ex, SyncWorker & worker,
     if (ex.key != "ErrorAuthentication") {
         return -1;
     }
-    spdlog::get("logger")->error("-X Login rejected: {}", worker.lastLoginResponse());
+    string code = worker.lastLoginResponseCode();
+    spdlog::get("logger")->error("-X Login rejected: {}{}", code == "" ? "" : "[" + code + "] ", worker.lastLoginResponse());
+
+    // RFC 5530 section 3: a subsystem the server needs is down, which is no verdict on the credentials.
+    // Dovecot sends it while its user database is unreachable (Foundry376/Mailspring#3103).
+    if (code == "UNAVAILABLE") {
+        worker.disconnect();
+        ex = SyncException(mailcore::ErrorConnection, ex.debuginfo);
+        return -1;
+    }
 
     time_t now = time(0);
     if (now - rejections.last > LOGIN_REJECTED_EPISODE_GAP) {

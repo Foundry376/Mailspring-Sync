@@ -94,6 +94,12 @@ string SyncWorker::lastLoginResponse()
     return response ? response->UTF8Characters() : "";
 }
 
+string SyncWorker::lastLoginResponseCode()
+{
+    String * code = session.loginResponseCode();
+    return code ? code->UTF8Characters() : "";
+}
+
 void SyncWorker::disconnect()
 {
     session.disconnect();

@@ -432,6 +432,7 @@ void IMAPSession::init()
     mAutomaticConfigurationDone = false;
     mShouldDisconnect = false;
     mLoginResponse = NULL;
+    mLoginResponseCode = NULL;
     mGmailUserDisplayName = NULL;
     mUnparsedResponseData = NULL;
 }
@@ -447,6 +448,7 @@ IMAPSession::~IMAPSession()
     MC_SAFE_RELEASE(mUnparsedResponseData);
     MC_SAFE_RELEASE(mGmailUserDisplayName);
     MC_SAFE_RELEASE(mLoginResponse);
+    MC_SAFE_RELEASE(mLoginResponseCode);
     MC_SAFE_RELEASE(mClientIdentity);
     MC_SAFE_RELEASE(mServerIdentity);
     MC_SAFE_RELEASE(mHostname);
@@ -586,6 +588,11 @@ bool IMAPSession::isVoIPEnabled()
 String * IMAPSession::loginResponse()
 {
     return mLoginResponse;
+}
+
+String * IMAPSession::loginResponseCode()
+{
+    return mLoginResponseCode;
 }
 
 Data * IMAPSession::unparsedResponseData()
@@ -1094,6 +1101,12 @@ void IMAPSession::login(ErrorCode * pError)
             response = String::stringWithUTF8Characters(mImap->imap_response);
         }
         MC_SAFE_REPLACE_COPY(String, mLoginResponse, response);
+        // libetpan keeps a response code it has no type for, which is every RFC 5530 code, in rsp_atom.
+        String * code = NULL;
+        if (mImap->imap_response_info != NULL && mImap->imap_response_info->rsp_atom != NULL) {
+            code = String::stringWithUTF8Characters(mImap->imap_response_info->rsp_atom)->uppercaseString();
+        }
+        MC_SAFE_REPLACE_COPY(String, mLoginResponseCode, code);
         if (response->locationOfString(MCSTR("not enabled for IMAP use")) != -1) {
             * pError = ErrorGmailIMAPNotEnabled;
         }

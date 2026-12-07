@@ -270,6 +270,8 @@ namespace mailcore {
         virtual bool isAutomaticConfigurationEnabled();
 
         virtual String * loginResponse();
+        // The response code (RFC 5530) of the reply that last refused a login, in upper case, or NULL.
+        virtual String * loginResponseCode();
         /** Filled by unparsed protocol data in case of ParseError (only for login for now). */
         virtual Data * unparsedResponseData();
         
@@ -355,6 +357,7 @@ namespace mailcore {
         bool mShouldDisconnect;
         
         String * mLoginResponse;
+        String * mLoginResponseCode;
         String * mGmailUserDisplayName;
         Data * mUnparsedResponseData;
         
