@@ -346,6 +346,18 @@ static bool wellKnownAnswered(long httpStatus) {
     return httpStatus >= 200 && httpStatus < 500 && httpStatus != 408 && httpStatus != 429;
 }
 
+// Where https://host/.well-known/<service> redirects, or "". Never over cleartext (RFC 6764 section 6:
+// "clients MUST first attempt an HTTP connection with TLS"): the next request carries the account's
+// password, and a cleartext answer, or an http:// target, would let anyone on the path choose where.
+static string wellKnownContextURL(shared_ptr<spdlog::logger> logger, const string & host, const string & service, long * httpStatus) {
+    string target = PerformExpectedRedirect("https://" + host + "/.well-known/" + service, httpStatus);
+    if (target != "" && target.rfind("https://", 0) != 0) {
+        logger->info("Ignoring the .well-known/{} redirect to {}, which is not https", service, target);
+        return "";
+    }
+    return target;
+}
+
 // The current-user-principal PROPFIND that starts discovery at `root` (RFC 6764 section 6).
 // nullptr when `root` is the "/" that section offers as a guess, after .well-known answered, and it
 // answers with a redirect: nothing named a DAV service there, and a website redirects its root. A
@@ -702,21 +714,11 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
     // Use the .well-known convention to try to look up the root path of the carddav service at the host. If this doesn't
     // work, that's fine with us, we just try the root.
     long wellKnownStatus = 0;
-    string cardRoot = PerformExpectedRedirect("https://" + cardHost + "/.well-known/carddav", &wellKnownStatus);
+    string cardRoot = wellKnownContextURL(logger, cardHost, "carddav", &wellKnownStatus);
     bool rootIsGuess = false;
     if (cardRoot == "") {
-        cardRoot = PerformExpectedRedirect("http://" + cardHost + "/.well-known/carddav");
-        if (cardRoot == "" || cardRoot.find("/.well-known") != string::npos) {
-            // if we couldn't find the root or the redirect looks like it was sending us in a circle,
-            // (or redirecting us to https://) fall back to the root.
-            cardRoot = cardHost + "/";
-            rootIsGuess = true;
-        }
-    }
-    
-    if (cardRoot == "https://mail.yahoo.com/") {
-        // workaound yahoo second redirect above sending us to mail.yahoo.com...
-        return existing;
+        cardRoot = cardHost + "/";
+        rootIsGuess = true;
     }
     
     // Fetch the current user principal URL from the CardDav root
@@ -864,14 +866,10 @@ string DAVWorker::resolveCalendarHomeURL() {
 
     // .well-known/caldav redirect to find service root
     long wellKnownStatus = 0;
-    string calRoot = PerformExpectedRedirect("https://" + caldavHost + "/.well-known/caldav", &wellKnownStatus);
-    if (calRoot == "") {
-        calRoot = PerformExpectedRedirect("http://" + caldavHost + "/.well-known/caldav");
-    }
+    string calRoot = wellKnownContextURL(logger, caldavHost, "caldav", &wellKnownStatus);
     bool rootIsGuess = false;
     if (calRoot == "" || calRoot.find("/.well-known") != string::npos) {
-        // Include scheme so that replacePath() and performXMLRequest() receive a
-        // consistent full URL regardless of which branch was taken above.
+        // With the scheme, so replacePath() resolves the principal's href against a full URL.
         calRoot = "https://" + caldavHost + "/";
         rootIsGuess = true;
     }
