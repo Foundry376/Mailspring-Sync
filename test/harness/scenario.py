@@ -35,6 +35,8 @@ from urllib.parse import unquote
 import yaml
 from datetime import datetime, timedelta
 
+from fakedav import event_ics, vcard
+
 from . import db as dbmod
 from . import invariants
 from . import mailgen
@@ -76,7 +78,8 @@ class ServerSpec:
 
     @property
     def id(self) -> str:
-        return f"{self.kind}:{self.profile}"
+        dav = f"+dav:{self.options['dav']}" if self.options.get("dav") else ""
+        return f"{self.kind}:{self.profile}{dav}"
 
 
 def load_scenario(path: Path) -> dict:
@@ -130,7 +133,7 @@ class ScenarioRun:
         self.spec = spec
         self.binary = binary            # the build under test (--mailsync / MAILSYNC_BIN / auto)
         self.keep = keep or bool(os.environ.get("HARNESS_KEEP"))
-        self.name = f"{scenario['name']}-{spec.kind}-{spec.profile}".replace("/", "_")
+        self.name = f"{scenario['name']}-{spec.id}".replace("/", "_").replace(":", "-")
         self.work = RUNS_DIR / self.name
         self.server: Optional[Server] = None
         self.ms: Optional[MailsyncProcess] = None
@@ -245,6 +248,9 @@ class ScenarioRun:
             if mspec.get("duplicate_of"):
                 d = mspec["duplicate_of"]
                 self.server.duplicate(d["mailbox"], parse_uids(d["uids"]), name)
+        for kind, key in (("calendar", "calendars"), ("address_book", "address_books")):
+            for slug, collection in (self.sc.get(key) or {}).items():
+                self._dav().store.add(kind, slug, collection or {})
         for step in self.sc.get("setup") or []:
             self.run_step(step, allow_client=False)
         kw = self.server.account_kwargs()
@@ -272,6 +278,8 @@ class ScenarioRun:
             if hasattr(self.server, "detach_smtp"):
                 self.server.detach_smtp()
         if self.work.exists():
+            if getattr(self.server, "dav", None):
+                (self.work / "dav.log").write_text(self.server.dav.transcript())
             (self.work / "report.txt").write_text("\n".join(self.report) + "\n")
         if not self.keep and not self.failures and not self.xfails and self.work.exists():
             shutil.rmtree(self.work, ignore_errors=True)
@@ -316,8 +324,23 @@ class ScenarioRun:
                 self._note(self.ms.describe())
             self.failures.append(f"{type(e).__name__}: {e}")
         finally:
+            self.failures += self._dav_problems()
             self.teardown()
         return self.failures
+
+    def _dav_problems(self) -> list:
+        """Checked after every scenario with a DAV server, like the invariants: the engine never
+        makes a DAV request in cleartext, where its Authorization header would be readable."""
+        dav = getattr(self.server, "dav", None)
+        if dav is None:
+            return []
+        cleartext = [r for r in dav.requests if r.scheme == "http"]
+        problems = [f"{len(cleartext)} cleartext DAV requests, {sum(r.authorized for r in cleartext)} with the "
+                    f"password: {[str(r) for r in cleartext]}"] if cleartext else []
+        if self.failures and dav.tls_failures:
+            problems.append(f"TLS handshakes failed ({dav.tls_failures[0]}): the engine does not trust the test CA. "
+                            "macOS ignores harness/tls's preload for a binary signed with the hardened runtime.")
+        return problems
 
     def run_step(self, step, allow_client: bool = True):
         if isinstance(step, str):
@@ -375,11 +398,17 @@ class ScenarioRun:
         if "counts" in arg:
             self.ms.wait_for(lambda: not self.expect_counts(arg["counts"]), float(arg.get("timeout", 60)),
                              f"placement counts {arg['counts']}")
+        if "expect" in arg:
+            self.ms.wait_for(lambda: not self._problems_with(arg["expect"]), float(arg.get("timeout", 60)),
+                             f"expectations {json.dumps(arg['expect'])}")
         if "task" in arg:
             task_id = self.labels[arg["task"]]
             self._wait_task(task_id, float(arg.get("timeout", 60)))
         if "idle" in arg and self.spec.kind == "fake":
             self.server.imap.wait_for_idle(float(arg.get("timeout", 60)))
+
+    def _problems_with(self, expect: dict) -> list:
+        return [p for key, arg in expect.items() for p in getattr(self, f"expect_{key}")(arg)]
 
     def _wait_task(self, task_id: str, timeout: float):
         def done():
@@ -593,8 +622,36 @@ class ScenarioRun:
             self._graph().contacts_page_delay = float(arg["seconds"])
         elif op == "graph_contacts_expire_delta":
             self._graph().contacts.expire_delta_links()
+        elif op.startswith("dav_"):
+            self._dav_op(op[len("dav_"):], arg)
         else:
             raise ScenarioFailure(f"unknown server op {op!r}")
+
+    def _dav(self):
+        dav = getattr(self.server, "dav", None)
+        if dav is None:
+            raise ScenarioFailure("this scenario needs a DAV server: add `dav: radicale` to the server entry")
+        return dav
+
+    def _dav_op(self, op: str, arg: dict):
+        """What another client, or the server's administrator, does to a calendar or address book."""
+        store = self._dav().store
+        with store.lock:
+            if op == "put":   # {collection, resource, data: text, or the arguments of event_ics / vcard}
+                collection = store.collections[arg["collection"]]
+                build = event_ics if collection.kind == "calendar" else vcard
+                data = arg["data"]
+                collection.put(arg["resource"], data if isinstance(data, str) else build(**data))
+            elif op == "delete":
+                store.collections[arg["collection"]].delete(arg["resource"])
+            elif op == "create_calendar":
+                store.add("calendar", arg["collection"], {k: v for k, v in arg.items() if k != "collection"})
+            elif op == "delete_collection":
+                store.remove(arg["collection"])
+            elif op == "expire_sync_tokens":
+                store.collections[arg["collection"]].expire_tokens()
+            else:
+                raise ScenarioFailure(f"unknown server op 'dav_{op}'")
 
     def _graph(self):
         graph = getattr(self.server, "graph", None)
@@ -1358,6 +1415,41 @@ class ScenarioRun:
                                    f"metadata={[e.get('pluginId') for e in m.get('metadata') or []]} v={m.get('v')}")
         return out
 
+    def expect_calendars_match_server(self, arg: dict) -> list:
+        """Every VEVENT calendar on the DAV server has its Calendar row and every resource in it its
+        Event rows, with the server's etag, and nothing else is stored. `missing: [hrefs]` names
+        resources the engine rightly leaves out, such as those outside its sync window."""
+        with self.ms.db() as c:
+            return dbmod.compare_dav(self._dav().truth("calendar"), dbmod.dav_events(c), arg.get("missing") or [])
+
+    def expect_contacts_match_server(self, arg: dict) -> list:
+        """As calendars_match_server, for the cards of the address book the engine syncs."""
+        with self.ms.db() as c:
+            return dbmod.compare_dav(self._dav().truth("address_book"), dbmod.dav_contacts(c), arg.get("missing") or [])
+
+    def expect_dav(self, arg: dict) -> list:
+        """What the DAV server was asked and holds. `requests: {regex: n or {min, max}}` https
+        requests by `METHOD [report] path`;
+        `holds: {collection: {resource: {has: [lines], lacks: [text]} or null}}`."""
+        dav = self._dav()
+        out = []
+        for pattern, want in (arg.get("requests") or {}).items():
+            got = len([r for r in dav.requests if r.scheme == "https" and re.search(pattern, str(r))])
+            low, high = (want.get("min", 0), want.get("max", got)) if isinstance(want, dict) else (want, want)
+            if not low <= got <= high:
+                out.append(f"{got} DAV requests match /{pattern}/, expected {want}")
+        for slug, resources in (arg.get("holds") or {}).items():
+            held = dav.store.collections[slug].resources
+            for name, want in resources.items():
+                if (name in held) != (want is not None):
+                    out.append(f"{slug}/{name} is {'' if name in held else 'not '}on the server; it holds {sorted(held)}")
+                    continue
+                data = held[name].data if want is not None else ""
+                out += [f"{slug}/{name}: no line {line!r} in {data!r}" for line in (want or {}).get("has", [])
+                        if line not in data.splitlines()]
+                out += [f"{slug}/{name} holds {text!r}: {data!r}" for text in (want or {}).get("lacks", []) if text in data]
+        return out
+
     def expect_calendars(self, arg: dict) -> list:
         """Calendar rows, by name, and no others: `{name: {key: value}}` checks keys of the
         row's JSON (`path`, `color`, `read_only`, `owner`)."""
@@ -1390,7 +1482,7 @@ class ScenarioRun:
             if row is None:
                 continue
             want = dict(want or {})
-            lines = (row.get("ics") or "").split("\r\n")
+            lines = (row.get("ics") or "").splitlines()   # XML parsing turns CalDAV's CRLF into LF
             for line in want.pop("ics_has", []):
                 if line not in lines:
                     out.append(f"event {key}: no ICS line {line!r} in {lines}")

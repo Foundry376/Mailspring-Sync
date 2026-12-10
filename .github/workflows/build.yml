@@ -190,6 +190,18 @@ jobs:
           e2e --host mailspring-test.invalid. --expect accept
           e2e --host localhost --expect accept --accept leaf   # wrong name, but the user accepted it
 
+      # The fake servers only: HARNESS_SERVERS keeps the session from building Docker images.
+      - name: CalDAV and CardDAV scenarios
+        timeout-minutes: 15
+        env:
+          HARNESS_SERVERS: fake
+          # On Linux `mailsync` is a wrapper script that can't be run through the harness's symlink.
+          MAILSYNC_BIN: /tmp/mailspring/${{ runner.os == 'Linux' && 'mailsync.bin' || 'mailsync' }}
+        run: |
+          python3 -m venv /tmp/harness-venv
+          /tmp/harness-venv/bin/pip install -q -r test/requirements.txt
+          /tmp/harness-venv/bin/python -m pytest test -k dav
+
       - name: Setup AWS CLI
         if: success() && (github.ref == 'refs/heads/master')
         uses: aws-actions/configure-aws-credentials@v6

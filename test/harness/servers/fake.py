@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from fakeimap import FakeImapServer, Store  # noqa: E402
 from fakeimap.smtp import FakeSmtpServer  # noqa: E402
 from fakeimap.graph import FakeGraphServer  # noqa: E402
+from fakedav import FakeDavServer  # noqa: E402
+from ..tls import local_tls
 from .base import Server
 
 
@@ -46,7 +48,8 @@ class FakeServer(Server):
                  graph_events: Optional[dict] = None, graph_events_page_size: int = 0,
                  graph_generated_events: int = 0, graph_provider: str = "office365",
                  graph_contact_folders: Optional[list] = None, graph_contacts: Optional[list] = None,
-                 graph_contacts_consented: bool = True, graph_contacts_page_size: int = 0, **kw):
+                 graph_contacts_consented: bool = True, graph_contacts_page_size: int = 0,
+                 dav: Optional[str] = None, **kw):
         self.personality_name = personality
         self.imap = FakeImapServer(personality, log_path=log_path, credentials=(self.username, self.password), **kw)
         self.gmail = self.imap.personality.gmail
@@ -94,6 +97,12 @@ class FakeServer(Server):
             if self.smtp:
                 self.smtp.oauth_tokens = self.graph.mail_tokens
 
+        # `dav: <personality>` gives the account a CalDAV and CardDAV host, holding the scenario's
+        # `calendars` and `address_books`.
+        if dav and graph:
+            raise ValueError("`dav` and `graph` each stand in for the identity server; use one")
+        self.dav = FakeDavServer(dav, self.username, self.password, local_tls().server_context) if dav else None
+
     def start(self):
         self.imap.start()
         self.port = self.imap.port
@@ -101,6 +110,8 @@ class FakeServer(Server):
             self.smtp.start()
         if self.graph:
             self.graph.start()
+        if self.dav:
+            self.dav.start()
         return self
 
     def stop(self):
@@ -109,6 +120,8 @@ class FakeServer(Server):
             self.smtp.stop()
         if self.graph:
             self.graph.stop()
+        if self.dav:
+            self.dav.stop()
 
     def account_kwargs(self) -> dict:
         kw = super().account_kwargs()
@@ -129,6 +142,8 @@ class FakeServer(Server):
         return kw
 
     def engine_env(self) -> dict:
+        if self.dav:
+            return {"IDENTITY_SERVER": self.dav.identity_url, **local_tls().engine_env}
         if not self.graph:
             return {}
         return {"MS_GRAPH_URL": self.graph.url, "MS_OAUTH_TOKEN_URL": self.graph.token_url,

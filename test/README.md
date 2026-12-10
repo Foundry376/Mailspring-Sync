@@ -9,9 +9,10 @@ engine is exercised exactly as the Mailspring client exercises it.
 test/
   harness/        drives mailsync, reads its database/log/delta stream, runs scenarios
   fakeimap/       an in-process, scriptable IMAP server with server "personalities"
+  fakedav/        the same for CalDAV and CardDAV
   servers/        Dockerfiles + configuration: Dovecot 2.3.21, Cyrus IMAP 3.6
   scenarios/      one YAML file per scenario
-  conformance/    proves the fake answers like Dovecot for everything mailsync sends
+  conformance/    proves the fakes answer like Dovecot and Radicale for everything mailsync sends
   tools/          ab.py (before/after regression comparison), record_personality.py,
                   cyrus_server.py (a standalone Cyrus for the Mailspring client)
   docs/           adding-scenarios.md (workflow + gotchas), handoff-refactor-regression.md;
@@ -33,6 +34,7 @@ python3 -m pytest test --servers fake -k qresync       # narrow by server kind /
 python3 -m pytest test -n 0 -k baseline-initial-sync   # serially, for debugging
 python3 test/run.py test/scenarios/qresync-bulk-expunge-during-idle.yaml --server dovecot:qresync --keep
 python3 test/conformance/compare.py -v                  # fake vs Dovecot, full diffs
+python3 -m pytest test -k dav                           # CalDAV / CardDAV scenarios and conformance (CI runs these)
 ```
 
 Server kinds are `fake` (in-process) and, with Docker, `dovecot` and `cyrus`; their images
@@ -88,6 +90,7 @@ Steps:
 |---|---|
 | `wait: quiescent` / `wait: {quiescent: true, timeout: s}` | until the engine has nothing to do (see below) |
 | `wait: {seconds: n}`, `wait: {log: regex}`, `wait: {task: label}` | |
+| `wait: {expect: {...}, timeout: s}` | until these expectations hold, for work whose end the engine doesn't signal, such as a calendar pass |
 | `wait: {counts: {mailbox: n}, timeout: s}` | until the local placement counts match, as `expect: counts`; the outcome, where a log line can arrive as an unparsed continuation |
 | `sync: pass` | `wake-workers` on stdin, then wait for that pass to finish |
 | `server.expunge / flags / move / copy / duplicate / append / create_mailbox / delete_mailbox / set_uidvalidity / set_uidnext / drop_connections / pause` | what another client does to the mailbox (`pause` changes nothing: with `at` and `delay` it holds one reply, as in `undo-before-remote-phase`); `at: before_fetch_body|idle_start|idle_tick|before_command` defers it to that protocol moment (fake only) |
@@ -105,6 +108,7 @@ Steps:
 | `server.graph_calendars: {calendars: [...]}`, `server.graph_events: {calendar, events: [...]}`, `server.graph_failures: {failures: [...]}` | replace the calendars the fake Graph server lists, one calendar's events, or its injected errors (`graph-calendars-*`, `graph-calendar-events*`) |
 | `server.graph_events_delay: {seconds: n}` | answer each events listing n seconds late, with the events as they stood when it was asked, so a write lands mid-pass (`graph-calendar-event-create-during-pass`) |
 | `server.graph_contacts_page_delay: {seconds: n}` | answer each contact delta page after the first n seconds late, so a write lands mid-read (`graph-contacts-create-during-full-read`) |
+| `server.dav_put: {collection, resource, data}`, `server.dav_delete: {collection, resource}`, `server.dav_create_calendar: {collection, name, events, ...}`, `server.dav_delete_collection: {collection}`, `server.dav_expire_sync_tokens: {collection}` | what another client, or the server, does to a calendar or address book (`caldav-*`) |
 | `force_scans: {}` | backdate `lastDeep`/`lastShallow` in the DB and wake (see Stopgaps) |
 | `db.sql: [statements]` | write the stopped engine's database (only under `restart: {before: [...]}`), to reproduce a stored state whose producing path is unknown; every derived layer must be written consistently |
 | `restart: {binary: path, before: [steps]}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen) |
@@ -247,6 +251,51 @@ Things learned from Dovecot while building the conformance suite, all now modell
   message set and only converges on the following pass (`plain-expunge-found-by-deep-scan`
   records this as an xfail). The fake models this (`probe_stale_fetch`).
 
+## CalDAV and CardDAV
+
+`dav: <personality>` on a `fake` server entry gives the account a DAV host, and top-level
+`calendars:` / `address_books:` fill it, as `mailboxes:` does for IMAP:
+
+```yaml
+servers:
+  - {fake: dovecot, dav: radicale}
+  - {fake: dovecot, dav: without-sync-collection}
+env: {CALENDAR_SYNC_NOW: 1791936000}   # pins the sync window, so events keep fixed dates
+calendars:
+  work:                                # its path segment: /test/work/
+    name: Work                         # also color, description, order, read_only, components
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people: {cards: {pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}}}
+```
+
+An event or card may also be its whole iCalendar or vCard text.
+
+- **Oracle.** `calendars_match_server: {}` and `contacts_match_server: {}` compare the engine's
+  rows with the server's collections, hrefs and etags, as `db_matches_server` does for mail;
+  `missing: [hrefs]` names what the engine rightly leaves out. `dav: {requests, holds}` checks
+  what the server was asked and what the engine wrote to it. `events`, `calendars` and
+  `contacts` check the rows' contents.
+- **Timing.** The first pass starts 15 s after launch and is the only one to sync contacts;
+  `client.sync_calendar` runs a calendar pass at once. Neither signals its end: wait with
+  `wait: {expect: {calendars_match_server: {}}}`. The two kinds of pass can overlap, so a
+  scenario about what a later pass does waits for `Calendar sync pass 1, with contacts` first.
+- **TLS.** The engine talks to DAV hosts over https only, so `harness/tls` makes a throwaway CA
+  and preloads a small library, built with `cc`, that has the engine trust it. The engine's own
+  certificate checks still run, and no system trust store changes. The same port also answers
+  http, as an attacker would: **every scenario with a DAV server fails if the engine makes a
+  cleartext DAV request**, without listing it.
+- **Personalities** (`fakedav/personalities.py`) follow the rules above: `radicale` is the
+  baseline, and `conformance/test_dav_conformance.py` holds it to the real Radicale, in-process,
+  for each request `DAVWorker` makes; the others are named differences with a source. Extend a
+  probe there before relying on new behaviour in the fake.
+- Each run's `dav.log` lists every request the engine made.
+
+Not covered yet: 507 truncated sync-collection pages, 429 / 503 with Retry-After, contact writes,
+the Google-only paths, percent-encoded and absolute hrefs, and real servers as kinds of their own
+(Cyrus, already in `servers/`, also serves CalDAV and CardDAV).
+
 ## Server kinds
 
 - `fake:<personality>` - `dovecot` (baseline), `plain` (no CONDSTORE/QRESYNC: the deep-scan
@@ -369,6 +418,12 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | search-index-body-fetched-again | a body fetched again (need-bodies, moved into INBOX) is indexed once | fake ×2, dovecot |
 | body-fetch-connection-dropped | a connection lost mid-batch releases the body fetches not yet attempted | fake |
 | body-fetch-interrupted-by-quit | a quit (SIGTERM) mid-batch: the next launch releases the body fetches not yet attempted | fake ×2 |
+| dav-discovery-stays-on-tls | CalDAV and CardDAV discovery over https alone, whatever .well-known answers; http:// redirects ignored | fake +dav ×4 |
+| dav-discovery-tls-refused | discovery with no TLS answer waits for the next pass instead of trying http | fake +dav |
+| caldav-initial-sync | calendar metadata, one-off / all-day / recurring events with an exception, the sync window, task lists left out | fake +dav ×2 |
+| caldav-remote-changes | events and calendars added, edited and deleted by another client; an unchanged calendar is skipped | fake +dav ×2 |
+| caldav-sync-token-expired | a refused sync-token restarts the sync without one | fake +dav |
+| caldav-event-write | create, edit, delete, and an edit refused with 412 takes the server's copy | fake +dav |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |

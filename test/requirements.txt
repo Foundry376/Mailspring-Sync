@@ -1,3 +1,4 @@
 pytest>=8
 pyyaml>=6
 pytest-xdist>=3
+radicale>=3.5   # conformance/test_dav_conformance.py; skipped without it
