@@ -1,0 +1,56 @@
+name: caldav-remote-changes
+description: >
+  Another client adds, edits and deletes events, then a calendar, and each calendar pass brings the
+  rows back in line with the server, through sync-collection or, where a server has none, through
+  the etag comparison. A pass over an unchanged calendar asks only for its ctag.
+source: RFC 6578 section 3.5; RFC 4791 section 8.2
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale}
+  - {fake: dovecot, dav: without-sync-collection}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+      review.ics: {uid: uid-review, summary: Review, start: 20261021T090000Z, end: 20261021T100000Z}
+  home:
+    name: Home
+    events:
+      dentist.ics: {uid: uid-dentist, summary: Dentist, start: 20261022T090000Z, end: 20261022T100000Z}
+steps:
+  # The pass 15s after launch starts with no changes to find, and later passes are asked for.
+  - wait: {log: "Calendar sync pass 1, with contacts", timeout: 60}
+  - wait: {expect: {calendars_match_server: {}}, timeout: 30}
+  - server.dav_put:
+      collection: work
+      resource: planning.ics
+      data: {uid: uid-planning, summary: Planning (moved), start: 20261020T130000Z, end: 20261020T140000Z}
+  - server.dav_put:
+      collection: work
+      resource: retro.ics
+      data: {uid: uid-retro, summary: Retro, start: 20261023T090000Z, end: 20261023T100000Z}
+  - server.dav_delete: {collection: work, resource: review.ics}
+  - client.sync_calendar: {}
+  - wait: {expect: {calendars_match_server: {}}, timeout: 30}
+  - assert:
+      events:
+        "uid-planning|": {ics_has: ["SUMMARY:Planning (moved)", "DTSTART:20261020T130000Z"]}
+        "uid-retro|": {}
+        "uid-dentist|": {}
+  - server.dav_delete_collection: {collection: home}
+  - server.dav_create_calendar:
+      collection: travel
+      name: Travel
+      events:
+        flight.ics: {uid: uid-flight, summary: Flight, start: 20261030T090000Z, end: 20261030T120000Z}
+  - client.sync_calendar: {}
+  - wait: {expect: {calendars_match_server: {}}, timeout: 30}
+  - wait: {log: "Calendar 'Work' unchanged", timeout: 10}
+expect:
+  calendars: {Work: {path: /test/work/}, Travel: {path: /test/travel/}}
+  event_count: 3
+  running: true

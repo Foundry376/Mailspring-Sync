@@ -1,0 +1,49 @@
+"""
+How DAV servers differ in what discovery and sync see. `radicale` is the baseline, held to the real
+Radicale by conformance/test_dav_conformance.py; every other personality is that baseline with the
+named difference, and says who behaves that way.
+"""
+from dataclasses import dataclass, replace
+from typing import Optional
+
+
+@dataclass(frozen=True)
+class Personality:
+    name: str
+    # Where https://host/.well-known/{caldav,carddav} redirects ({host} is this server); None answers 404.
+    well_known: Optional[str] = "https://{host}/"
+    context: str = "/"                         # the DAV root, where current-user-principal is served
+    principal: str = "/{user}/"
+    calendar_home: str = "/{user}/"
+    address_book_home: str = "/{user}/"
+    web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
+    sync_collection: bool = True               # RFC 6578
+    refuse_tls: bool = False                   # every TLS connection is closed unanswered
+
+
+RADICALE = Personality("radicale")
+
+PERSONALITIES = {p.name: p for p in [
+    RADICALE,
+    # Discovery works only by following the https redirect: "/" is the web UI.
+    # https://docs.nextcloud.com/server/latest/admin_manual/issues/general_troubleshooting.html#service-discovery
+    # NEEDS-RECORDING: paths are from the documentation, not a captured session.
+    replace(RADICALE, name="nextcloud", well_known="https://{host}/remote.php/dav/", context="/remote.php/dav/",
+            principal="/remote.php/dav/principals/users/{user}/",
+            calendar_home="/remote.php/dav/calendars/{user}/",
+            address_book_home="/remote.php/dav/addressbooks/users/{user}/", web_ui="/login"),
+    # No .well-known at all, as at Mailfence: RFC 6764 section 6 has the client try "/".
+    replace(RADICALE, name="no-well-known", well_known=None),
+    # A server that doesn't know it is behind a TLS-terminating proxy builds http:// redirects.
+    replace(RADICALE, name="well-known-to-http", well_known="http://{host}/"),
+    # GMX and Robur have no sync-collection (see DAVWorker::runForCalendarWithSyncToken).
+    replace(RADICALE, name="without-sync-collection", sync_collection=False),
+    # Someone on the network path drops TLS, leaving cleartext as the only answer.
+    replace(RADICALE, name="tls-refused", refuse_tls=True),
+]}
+
+
+def get_personality(name: str) -> Personality:
+    if name not in PERSONALITIES:
+        raise ValueError(f"unknown DAV personality {name!r}; one of {sorted(PERSONALITIES)}")
+    return PERSONALITIES[name]

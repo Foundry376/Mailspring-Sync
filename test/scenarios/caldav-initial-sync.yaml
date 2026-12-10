@@ -1,0 +1,63 @@
+name: caldav-initial-sync
+description: >
+  The first calendar pass stores every event calendar in the home with its metadata, and every
+  event in the sync window with the server's etag: a one-off, an all-day event and a weekly series
+  with a moved occurrence, whose two rows share one resource. A task list is not a calendar, and
+  an event outside the window is left out.
+source: RFC 4791, RFC 6578
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale}
+  - {fake: dovecot, dav: without-sync-collection}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    color: "#1badf8ff"
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+      offsite.ics: {uid: uid-offsite, summary: Offsite, start: "20261105", end: "20261107"}
+      ancient.ics: {uid: uid-ancient, summary: Ancient, start: 19990105T090000Z, end: 19990105T100000Z}
+      standup.ics: |
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        PRODID:-//Mailspring//harness//EN
+        BEGIN:VEVENT
+        UID:uid-standup
+        DTSTAMP:20261001T000000Z
+        DTSTART:20261005T090000Z
+        DTEND:20261005T091500Z
+        RRULE:FREQ=WEEKLY
+        SUMMARY:Standup
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:uid-standup
+        RECURRENCE-ID:20261019T090000Z
+        DTSTAMP:20261001T000000Z
+        DTSTART:20261019T140000Z
+        DTEND:20261019T141500Z
+        SUMMARY:Standup (moved)
+        END:VEVENT
+        END:VCALENDAR
+  holidays:
+    name: Holidays
+    read_only: true
+  chores:
+    name: Chores
+    components: [VTODO]
+steps:
+  - client.sync_calendar: {}
+  - wait: {expect: {event_count: 4}, timeout: 30}
+expect:
+  calendars:
+    Work: {path: /test/work/, color: "#1badf8", read_only: false}
+    Holidays: {path: /test/holidays/, read_only: true}
+  events:
+    "uid-planning|": {href: /test/work/planning.ics}
+    "uid-offsite|": {href: /test/work/offsite.ics}
+    "uid-standup|": {href: /test/work/standup.ics}
+    "uid-standup|20261019T090000Z": {href: /test/work/standup.ics}
+  calendars_match_server: {missing: [/test/work/ancient.ics]}
+  running: true

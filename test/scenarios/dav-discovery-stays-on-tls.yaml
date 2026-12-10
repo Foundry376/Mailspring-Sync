@@ -1,0 +1,36 @@
+name: dav-discovery-stays-on-tls
+description: >
+  CalDAV and CardDAV discovery find the account's calendars and contacts over https alone,
+  whatever https://host/.well-known answers: a redirect to the root, a redirect to another path
+  (Nextcloud, where "/" is the web UI), nothing (the root is tried), or a redirect to http://,
+  which is ignored. The fake's http side redirects
+  every .well-known to itself, and the harness fails any scenario that sends it a DAV request.
+source: RFC 6764 section 6, "clients MUST first attempt an HTTP connection with TLS"
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale}
+  - {fake: dovecot, dav: nextcloud}
+  - {fake: dovecot, dav: no-well-known}
+  - {fake: dovecot, dav: well-known-to-http}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  # The first contact and calendar pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}}, timeout: 60}
+expect:
+  contacts_match_server: {}
+  calendars_match_server: {}
+  dav:
+    requests: {"^GET /.well-known/caldav$": 1, "^GET /.well-known/carddav$": 1}
+  running: true

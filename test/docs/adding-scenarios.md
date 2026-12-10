@@ -121,12 +121,9 @@ records outcomes for one binary and diffs two recordings (see
 
 Gaps worth filling next: iCloud / Outlook / NetEase behaviour needs recordings
 (`tools/record_personality.py`) before their quirks can be asserted; `--mode test` and the
-#135 EHLO fallback have no scenario; there is no live-account smoke. There is no CardDAV,
-CalDAV or Google People server kind, so `DAVWorker` and `GoogleContactsWorker` ingest is not
-exercised at all: `migration-v13-repairs-contacts` plants CardDAV rows with `db.sql`, and
-vCard parsing is covered by the `vcard_test` unit target (`test/unit/`). A minimal CardDAV
-fake (PROPFIND discovery, ctag/sync-token, `addressbook-multiget` serving fixed vCards) would
-let a scenario drive `ingestAddressDataNode` and the multiget paths end to end. (Gmail send / Gmail
+#135 EHLO fallback have no scenario; there is no live-account smoke. CalDAV and CardDAV run
+against `fakedav/` (README, "CalDAV and CardDAV", which lists what they don't cover yet). There is
+no Google People server kind, so `GoogleContactsWorker` ingest is not exercised at all. (Gmail send / Gmail
 label tasks, migration from a pre-placements DB, the 1024-header truncation back-off and
 the modseq-gap truncation are now covered by the scenarios added above.)
 

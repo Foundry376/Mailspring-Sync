@@ -1,0 +1,14 @@
+name: dav-discovery-tls-refused
+description: >
+  When nothing answers over TLS, discovery gives up until the next pass, as for any outage, and
+  never tries http: whoever dropped the TLS connection could be the one answering there.
+source: RFC 6764 section 6, "clients MUST first attempt an HTTP connection with TLS"
+servers:
+  - {fake: dovecot, dav: tls-refused}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: {log: "CardDAV server unreachable during discovery", timeout: 60}
+  - wait: {log: "CalDAV server unreachable during discovery", timeout: 60}
+expect:
+  running: true
