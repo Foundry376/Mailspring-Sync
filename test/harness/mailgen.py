@@ -39,6 +39,8 @@ def message(
     references: Iterable[str] = (),
     html: bool = False,
     attachment: Optional[tuple] = None,   # (filename, bytes)
+    attachment_name_param: Optional[str] = None,
+    attachment_filename_param: Optional[str] = None,
     calendar: bool = False,
     extra_headers: Optional[dict] = None,
     message_id: Optional[str] = None,
@@ -108,9 +110,32 @@ def message(
         fname, data = attachment
         if isinstance(data, str):
             data = data.encode()
+
         b64 = base64.encodebytes(data).decode().replace("\n", "\r\n")
-        parts.append(f"Content-Type: application/octet-stream; name=\"{fname}\"\r\nContent-Transfer-Encoding: base64\r\n"
-                     f"Content-Disposition: attachment; filename=\"{fname}\"\r\n\r\n{b64}")
+
+        name = attachment_name_param
+        filename = attachment_filename_param
+
+        if name is None:
+            name = f'name="{fname}"'
+
+        if filename is None:
+            filename = f'filename="{fname}"'
+
+        ct = "application/octet-stream"
+        cd = "attachment"
+
+        if name:
+            ct += "; " + name
+
+        if filename:
+            cd += "; " + filename
+
+        parts.append(
+            f"Content-Type: {ct}\r\n"
+            f"Content-Transfer-Encoding: base64\r\n"
+            f"Content-Disposition: {cd}\r\n\r\n{b64}"
+        )
     headers.append(("Content-Type", f'multipart/mixed; boundary="{boundary}"'))
     out = hdr_block(headers) + "\r\n"
     for p in parts:
