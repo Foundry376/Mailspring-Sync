@@ -18,6 +18,11 @@
 #include <sys/stat.h>
 #include <libetpan/libetpan.h>
 
+#include <string>
+#include <map>
+#include <vector>
+#include <utility>
+
 using namespace mailcore;
 
 static char * findBlank(const char * str)
@@ -524,98 +529,435 @@ static char * get_content_type_str(struct mailmime_content * content)
     
     return result;
 }
-
-Attachment * Attachment::attachmentWithSingleMIME(struct mailmime * mime)
+Attachment* Attachment::attachmentWithSingleMIME(struct mailmime* mime)
 {
-    struct mailmime_data * data;
-    const char * bytes;
+    struct mailmime_data* data;
+    const char* bytes;
     size_t length;
-    Attachment * result;
+    Attachment* result;
     struct mailmime_single_fields single_fields;
-    char * str;
-    char * name;
-    char * filename;
-    char * content_id;
-    char * description;
-    char * loc;
+    char* str;
+    char* name;
+    char* filename;
+    char* content_id;
+    char* description;
+    char* loc;
     Encoding encoding;
-    clist * ct_parameters;
-    
+    clist* ct_parameters;
+
+    // RFC 2231 parameter decoder.
+    auto decodeRfc2231 = [](
+        const std::vector<mailmime_parameter*>& parameters,
+        const char* baseName) -> String*
+        {
+            typedef std::pair<std::string, bool> Segment;
+
+            std::map<unsigned long, Segment> segments;
+            std::string prefix = std::string(baseName) + "*";
+
+            bool hasSingle = false;
+            std::string singleValue;
+
+            for (auto* param : parameters) {
+                if (param == NULL ||
+                    param->pa_name == NULL ||
+                    param->pa_value == NULL)
+                    continue;
+
+                std::string key = param->pa_name;
+
+                if (key.size() < prefix.size() ||
+                    strcasecmp(
+                        key.substr(0, prefix.size()).c_str(),
+                        prefix.c_str()) != 0)
+                    continue;
+
+                std::string suffix = key.substr(prefix.size());
+
+                // Single extended parameter: filename* or name*
+                if (suffix.empty()) {
+                    if (hasSingle)
+                        return NULL;
+
+                    hasSingle = true;
+                    singleValue = param->pa_value;
+                    continue;
+                }
+
+                // Continued parameters: filename*0*, filename*1*, etc.
+                bool encoded = suffix.back() == '*';
+
+                if (encoded)
+                    suffix.pop_back();
+
+                if (suffix.empty() ||
+                    suffix.find_first_not_of("0123456789")
+                    != std::string::npos)
+                    continue;
+
+                if (suffix.size() > 1 && suffix[0] == '0')
+                    return NULL;
+
+                unsigned long index =
+                    strtoul(suffix.c_str(), NULL, 10);
+
+                if (index >= parameters.size())
+                    return NULL;
+
+                if (!segments.emplace(
+                    index,
+                    Segment(param->pa_value, encoded)
+                ).second)
+                    return NULL;
+            }
+
+            if (hasSingle) {
+                segments.clear();
+                segments[0] = Segment(singleValue, true);
+            }
+
+            if (segments.empty())
+                return NULL;
+
+            auto hexValue = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                return -1;
+                };
+
+            std::string charset = "UTF-8";
+            std::string decodedBytes;
+            unsigned long expectedIndex = 0;
+
+            for (const auto& entry : segments) {
+                if (entry.first != expectedIndex++)
+                    return NULL;
+
+                std::string value = entry.second.first;
+                bool encoded = entry.second.second;
+
+                // Extract charset and language from the first segment.
+                if (entry.first == 0 && encoded) {
+                    size_t first = value.find('\'');
+
+                    if (first == std::string::npos)
+                        return NULL;
+
+                    size_t second = value.find('\'', first + 1);
+
+                    if (second == std::string::npos)
+                        return NULL;
+
+                    if (first > 0)
+                        charset = value.substr(0, first);
+
+                    value = value.substr(second + 1);
+                }
+
+                // Percent-decode each encoded segment.
+                for (size_t i = 0; i < value.size(); ++i) {
+                    char c = value[i];
+
+                    if (encoded && c == '%') {
+                        if (i + 2 >= value.size())
+                            return NULL;
+
+                        int hi = hexValue(value[i + 1]);
+                        int lo = hexValue(value[i + 2]);
+
+                        if (hi < 0 || lo < 0)
+                            return NULL;
+
+                        c = static_cast<char>((hi << 4) | lo);
+                        i += 2;
+                    }
+
+                    if (c == '\0')
+                        return NULL;
+
+                    decodedBytes += c;
+                }
+            }
+
+            if (decodedBytes.empty())
+                return NULL;
+
+            // Convert the declared charset to a MailCore string.
+            Data* decodedData = Data::dataWithBytes(
+                decodedBytes.data(),
+                static_cast<unsigned int>(decodedBytes.size()));
+
+            String* decoded = String::stringWithData(
+                decodedData, charset.c_str());
+
+            if (decoded == NULL || decoded->length() == 0)
+                return NULL;
+
+            // Reject control characters and path separators.
+            for (unsigned int i = 0; i < decoded->length(); ++i) {
+                auto c = decoded->characterAtIndex(i);
+
+                if (c < 32 || c == 127 ||
+                    c == '/' || c == '\\' || c == ':')
+                    return NULL;
+            }
+
+            if (decoded->isEqual(MCSTR(".")) ||
+                decoded->isEqual(MCSTR("..")))
+                return NULL;
+
+            return decoded;
+        };
+
     MCAssert(mime->mm_type == MAILMIME_SINGLE);
-    
+
     result = new Attachment();
     result->setUniqueID(mailcore::String::uuidString());
-    
+
     data = mime->mm_data.mm_single;
     bytes = data->dt_data.dt_text.dt_data;
     length = data->dt_data.dt_text.dt_length;
-    
-    mailmime_single_fields_init(&single_fields, mime->mm_mime_fields, mime->mm_content_type);
-    
-    encoding = encodingForMIMEEncoding(single_fields.fld_encoding, data->dt_encoding);
 
-    Data * mimeData;
-    mimeData = Data::dataWithBytes(bytes, (unsigned int) length);
+    mailmime_single_fields_init(
+        &single_fields, mime->mm_mime_fields, mime->mm_content_type);
+
+    encoding = encodingForMIMEEncoding(
+        single_fields.fld_encoding, data->dt_encoding);
+
+    Data* mimeData;
+    mimeData = Data::dataWithBytes(bytes, (unsigned int)length);
     mimeData = mimeData->decodedDataUsingEncoding(encoding);
     result->setData(mimeData);
 
     str = get_content_type_str(mime->mm_content_type);
     result->setMimeType(String::stringWithUTF8Characters(str));
     free(str);
-    
+
     name = single_fields.fld_content_name;
     filename = single_fields.fld_disposition_filename;
+
     content_id = single_fields.fld_id;
     description = single_fields.fld_description;
     loc = single_fields.fld_location;
-    ct_parameters = single_fields.fld_content->ct_parameters;
-    
-    if (filename != NULL) {
-        result->setFilename(String::stringByDecodingMIMEHeaderValue(filename));
+
+    ct_parameters = single_fields.fld_content != NULL
+        ? single_fields.fld_content->ct_parameters
+        : NULL;
+
+    // Collect Content-Disposition parameters.
+    std::vector<mailmime_parameter*> dispositionParams;
+
+    if (single_fields.fld_disposition != NULL &&
+        single_fields.fld_disposition->dsp_parms != NULL) {
+
+        for (clistiter* it = clist_begin(
+            single_fields.fld_disposition->dsp_parms);
+            it != NULL; it = clist_next(it)) {
+
+            auto* p = (struct mailmime_disposition_parm*)
+                clist_content(it);
+
+            if (p != NULL &&
+                p->pa_type == MAILMIME_DISPOSITION_PARM_PARAMETER) {
+
+                dispositionParams.push_back(
+                    p->pa_data.pa_parameter);
+            }
+        }
+    }
+
+    // Collect Content-Type parameters.
+    std::vector<mailmime_parameter*> contentParams;
+
+    if (ct_parameters != NULL) {
+        for (clistiter* it = clist_begin(ct_parameters);
+            it != NULL; it = clist_next(it)) {
+
+            contentParams.push_back(
+                (struct mailmime_parameter*)clist_content(it));
+        }
+    }
+
+    // Resolve the attachment filename, including RFC 2231.
+    String* extendedFilename =
+        decodeRfc2231(dispositionParams, "filename");
+
+    String* extendedName =
+        decodeRfc2231(contentParams, "name");
+
+    if (extendedFilename != NULL) {
+        result->setFilename(extendedFilename);
+    }
+    else if (filename != NULL) {
+        result->setFilename(
+            String::stringByDecodingMIMEHeaderValue(filename));
+    }
+    else if (extendedName != NULL) {
+        result->setFilename(extendedName);
     }
     else if (name != NULL) {
-        result->setFilename(String::stringByDecodingMIMEHeaderValue(name));
+        result->setFilename(
+            String::stringByDecodingMIMEHeaderValue(name));
     }
+
     if (content_id != NULL) {
-        result->setContentID(String::stringWithUTF8Characters(content_id));
+        result->setContentID(
+            String::stringWithUTF8Characters(content_id));
     }
+
     if (description != NULL) {
-        result->setContentDescription(String::stringWithUTF8Characters(description));
+        result->setContentDescription(
+            String::stringWithUTF8Characters(description));
     }
+
     if (single_fields.fld_content_charset != NULL) {
-        result->setCharset(String::stringByDecodingMIMEHeaderValue(single_fields.fld_content_charset));
+        result->setCharset(
+            String::stringByDecodingMIMEHeaderValue(
+                single_fields.fld_content_charset));
     }
+
     if (loc != NULL) {
-        result->setContentLocation(String::stringWithUTF8Characters(loc));
+        result->setContentLocation(
+            String::stringWithUTF8Characters(loc));
     }
-    
+
     if (ct_parameters != NULL) {
-        clistiter * iter = clist_begin(ct_parameters);
-        struct mailmime_parameter * param;
+        clistiter* iter = clist_begin(ct_parameters);
+        struct mailmime_parameter* param;
+
         while (iter != NULL) {
-            param = (struct mailmime_parameter *) clist_content(iter);
+            param = (struct mailmime_parameter*)
+                clist_content(iter);
+
             if (param != NULL) {
-                if ((strcasecmp("name", param->pa_name) != 0) && (strcasecmp("charset", param->pa_name) != 0)) {
-                    result->setContentTypeParameter(String::stringWithUTF8Characters(param->pa_name), String::stringWithUTF8Characters(param->pa_value));
+                if ((strcasecmp("name", param->pa_name) != 0) &&
+                    (strcasecmp("charset", param->pa_name) != 0)) {
+
+                    result->setContentTypeParameter(
+                        String::stringWithUTF8Characters(param->pa_name),
+                        String::stringWithUTF8Characters(param->pa_value));
                 }
             }
+
             iter = clist_next(iter);
         }
     }
-   
+
     if (single_fields.fld_disposition != NULL) {
         if (single_fields.fld_disposition->dsp_type != NULL) {
-            if (single_fields.fld_disposition->dsp_type->dsp_type == MAILMIME_DISPOSITION_TYPE_INLINE) {
+
+            if (single_fields.fld_disposition->dsp_type->dsp_type ==
+                MAILMIME_DISPOSITION_TYPE_INLINE) {
+
                 result->setInlineAttachment(true);
             }
-            else if (single_fields.fld_disposition->dsp_type->dsp_type == MAILMIME_DISPOSITION_TYPE_ATTACHMENT) {
+            else if (
+                single_fields.fld_disposition->dsp_type->dsp_type ==
+                MAILMIME_DISPOSITION_TYPE_ATTACHMENT) {
+
                 result->setAttachment(true);
             }
         }
     }
-    
-    return (Attachment *) result->autorelease();
+
+    return (Attachment*)result->autorelease();
 }
+
+
+//
+//Attachment * Attachment::attachmentWithSingleMIME(struct mailmime * mime)
+//{
+//    struct mailmime_data * data;
+//    const char * bytes;
+//    size_t length;
+//    Attachment * result;
+//    struct mailmime_single_fields single_fields;
+//    char * str;
+//    char * name;
+//    char * filename;
+//    char * content_id;
+//    char * description;
+//    char * loc;
+//    Encoding encoding;
+//    clist * ct_parameters;
+//    
+//    MCAssert(mime->mm_type == MAILMIME_SINGLE);
+//    
+//    result = new Attachment();
+//    result->setUniqueID(mailcore::String::uuidString());
+//    
+//    data = mime->mm_data.mm_single;
+//    bytes = data->dt_data.dt_text.dt_data;
+//    length = data->dt_data.dt_text.dt_length;
+//    
+//    mailmime_single_fields_init(&single_fields, mime->mm_mime_fields, mime->mm_content_type);
+//    
+//    encoding = encodingForMIMEEncoding(single_fields.fld_encoding, data->dt_encoding);
+//
+//    Data * mimeData;
+//    mimeData = Data::dataWithBytes(bytes, (unsigned int) length);
+//    mimeData = mimeData->decodedDataUsingEncoding(encoding);
+//    result->setData(mimeData);
+//
+//    str = get_content_type_str(mime->mm_content_type);
+//    result->setMimeType(String::stringWithUTF8Characters(str));
+//    free(str);
+//    
+//    name = single_fields.fld_content_name;
+//    filename = single_fields.fld_disposition_filename;
+//    content_id = single_fields.fld_id;
+//    description = single_fields.fld_description;
+//    loc = single_fields.fld_location;
+//    ct_parameters = single_fields.fld_content->ct_parameters;
+//    
+//    if (filename != NULL) {
+//        result->setFilename(String::stringByDecodingMIMEHeaderValue(filename));
+//    }
+//    else if (name != NULL) {
+//        result->setFilename(String::stringByDecodingMIMEHeaderValue(name));
+//    }
+//    if (content_id != NULL) {
+//        result->setContentID(String::stringWithUTF8Characters(content_id));
+//    }
+//    if (description != NULL) {
+//        result->setContentDescription(String::stringWithUTF8Characters(description));
+//    }
+//    if (single_fields.fld_content_charset != NULL) {
+//        result->setCharset(String::stringByDecodingMIMEHeaderValue(single_fields.fld_content_charset));
+//    }
+//    if (loc != NULL) {
+//        result->setContentLocation(String::stringWithUTF8Characters(loc));
+//    }
+//    
+//    if (ct_parameters != NULL) {
+//        clistiter * iter = clist_begin(ct_parameters);
+//        struct mailmime_parameter * param;
+//        while (iter != NULL) {
+//            param = (struct mailmime_parameter *) clist_content(iter);
+//            if (param != NULL) {
+//                if ((strcasecmp("name", param->pa_name) != 0) && (strcasecmp("charset", param->pa_name) != 0)) {
+//                    result->setContentTypeParameter(String::stringWithUTF8Characters(param->pa_name), String::stringWithUTF8Characters(param->pa_value));
+//                }
+//            }
+//            iter = clist_next(iter);
+//        }
+//    }
+//   
+//    if (single_fields.fld_disposition != NULL) {
+//        if (single_fields.fld_disposition->dsp_type != NULL) {
+//            if (single_fields.fld_disposition->dsp_type->dsp_type == MAILMIME_DISPOSITION_TYPE_INLINE) {
+//                result->setInlineAttachment(true);
+//            }
+//            else if (single_fields.fld_disposition->dsp_type->dsp_type == MAILMIME_DISPOSITION_TYPE_ATTACHMENT) {
+//                result->setAttachment(true);
+//            }
+//        }
+//    }
+//    
+//    return (Attachment *) result->autorelease();
+//}
+//
 
 MessagePart * Attachment::attachmentWithMessageMIME(struct mailmime * mime)
 {
