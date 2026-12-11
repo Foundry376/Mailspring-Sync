@@ -1134,6 +1134,40 @@ class ScenarioRun:
                     out += [f"{mid} {where} contains {s!r}" for s in want.get("lacks", []) if s in text]
         return out
 
+    def expect_attachment_filenames(self, arg: dict) -> list:
+        """Check attachment filenames by message subject."""
+        out = []
+
+        with self.ms.db() as c:
+            messages = [
+                json.loads(row[0])
+                for row in c.execute("SELECT data FROM Message")
+            ]
+
+        for subject, expected in arg.items():
+            matches = [
+                m for m in messages
+                if m.get("subject") == subject
+            ]
+
+            if len(matches) != 1:
+                out.append(
+                    f"{subject!r}: expected one message, "
+                    f"found {len(matches)}"
+                )
+                continue
+
+            files = matches[0].get("files") or []
+            actual = [f["filename"] for f in files]
+
+            if actual != expected:
+                out.append(
+                    f"{subject!r}: attachment filenames "
+                    f"{actual!r}, expected {expected!r}"
+                )
+
+        return out
+
     def expect_files(self, arg: dict) -> list:
         """{mailbox: {uid: bool}}: whether every attachment file of that message is on disk, in
         the files/<id[0:2]>/<id[2:4]>/<id>/ directory MailUtils::pathForFile writes and the
