@@ -66,7 +66,8 @@ expect:
     sized_lazily: {candidates: 5, fetched: 5, skipped: 0, phase: done, folder_errors: 0}
     newer: {candidates: 4, fetched: 4, skipped: 0, phase: done}
     newer_sizing: {candidates: 2, fetched: 2, skipped: 0, phase: done}
-  search_not_done: [superseded, superseded_sizing]
+  search_superseded: [superseded, superseded_sizing]
+  search_done_once: {}
   log_order:
     # interleaved: messages 6, 5, 4, 3 (Archive and INBOX UIDs 3 and 2), then 2, 1 (UID 1 of each).
     - 'Search search-\d+-0: 6 candidate'

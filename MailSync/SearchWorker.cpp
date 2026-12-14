@@ -148,25 +148,53 @@ void SearchWorker::enqueue(json request) {
         logger->warn("Search request without a searchId ignored");
         return;
     }
-    std::unique_lock<std::mutex> lck(requestMtx);
-    generation++;
-    pending = request;
-    hasPending = true;
-    requestCv.notify_one();
+    string replaced;
+    {
+        std::unique_lock<std::mutex> lck(requestMtx);
+        if (hasPending) {
+            replaced = searchIdOf(pending);
+        }
+        generation++;
+        pending = request;
+        hasPending = true;
+        requestCv.notify_one();
+    }
+    // A request replaced before the worker took it never runs, so it is answered here.
+    if (replaced != "") {
+        emitSuperseded(replaced);
+    }
 }
 
 void SearchWorker::cancel(string searchId) {
-    std::unique_lock<std::mutex> lck(requestMtx);
-    if (hasPending && searchIdOf(pending) == searchId) {
-        hasPending = false;
+    bool wasPending = false;
+    {
+        std::unique_lock<std::mutex> lck(requestMtx);
+        if (hasPending && searchIdOf(pending) == searchId) {
+            hasPending = false;
+            wasPending = true;
+        }
+        if (activeSearchId == searchId) {
+            generation++;
+        }
     }
-    if (activeSearchId == searchId) {
-        generation++;
+    if (wasPending) {
+        emitSuperseded(searchId);
     }
 }
 
 bool SearchWorker::superseded(uint64_t gen) {
     return generation.load() != gen;
+}
+
+// Ends the active search and says whether a cancel or newer request got in first. Under
+// requestMtx, so a cancel either lands before this and the search ends as superseded, or
+// finds no active search and reports nothing: one terminal result either way. Every
+// terminal result goes through here first, the early superseded exits included, so the
+// active search never outlives its done.
+bool SearchWorker::finish(uint64_t gen) {
+    std::unique_lock<std::mutex> lck(requestMtx);
+    activeSearchId = "";
+    return superseded(gen);
 }
 
 void SearchWorker::run() {
@@ -335,7 +363,8 @@ void SearchWorker::perform(const json & request, uint64_t gen) {
     bool reconnected = false;
     for (auto & folder : folders) {
         if (superseded(gen)) {
-            logger->info("Search {} superseded", searchId);
+            finish(gen);
+            emitSuperseded(searchId);
             return;
         }
         // Not mailcore's implicit login, which skips the login backoff and token refresh.
@@ -376,16 +405,18 @@ void SearchWorker::perform(const json & request, uint64_t gen) {
             chrono::duration_cast<chrono::milliseconds>(searched - started).count(),
             chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - searched).count());
         // A cancel or newer request that arrived during this folder's SEARCH ends the
-        // search here, so a cancelled search never reports done.
+        // search here, so a cancelled search never reports its matches.
         if (superseded(gen)) {
-            logger->info("Search {} superseded", searchId);
+            finish(gen);
+            emitSuperseded(searchId);
             return;
         }
         emit(resultJSON(searchId, results, limit, errors, "searching", progress, false));
     }
 
     if (superseded(gen)) {
-        logger->info("Search {} superseded", searchId);
+        finish(gen);
+        emitSuperseded(searchId);
         return;
     }
     if (fetchLimit > 0) {
@@ -394,9 +425,14 @@ void SearchWorker::perform(const json & request, uint64_t gen) {
         emit(resultJSON(searchId, results, limit, errors, "fetching", progress, false));
         fetchCandidates(searchId, gen, candidates, results, limit, errors, progress, searchedFolderIds);
         if (superseded(gen)) {
-            logger->info("Search {} superseded", searchId);
+            finish(gen);
+            emitSuperseded(searchId);
             return;
         }
+    }
+    if (finish(gen)) {
+        emitSuperseded(searchId);
+        return;
     }
     emit(resultJSON(searchId, results, limit, errors, "done", progress, true));
 }
@@ -795,11 +831,18 @@ void SearchWorker::collectLocalMessages(string folderId, IndexSet * uids, Search
 }
 
 void SearchWorker::emitFailure(string searchId, uint64_t gen, string error) {
-    // A search cancelled or superseded before it failed is one the client has left.
-    if (superseded(gen)) {
+    // A search cancelled or superseded before it failed is one the client has left: it
+    // ends as superseded, not with the failure.
+    if (finish(gen)) {
+        emitSuperseded(searchId);
         return;
     }
     emit({{"id", searchId}, {"accountId", account->id()}, {"done", true}, {"error", error}});
+}
+
+void SearchWorker::emitSuperseded(string searchId) {
+    logger->info("Search {} superseded", searchId);
+    emit({{"id", searchId}, {"accountId", account->id()}, {"done", true}, {"error", "superseded"}});
 }
 
 void SearchWorker::emit(const json & result) {

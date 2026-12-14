@@ -7,16 +7,19 @@ description: >
   `errors` and ends the search, since the query is the same in every folder. A rejected login is not retried for SEARCH_LOGIN_BACKOFF seconds (30 by
   default): Yahoo rate-limits logins. The connection is closed after the rejection, since a
   server closes an unauthenticated connection long before the retry. A newer request supersedes one
-  still in flight: the older search stops at the next folder and never reports `done`. A
+  still in flight: the older search stops at the next folder and reports `done` with
+  `error: "superseded"`, as does a queued request a newer one replaces before it starts. A
   connection idle past SEARCH_IDLE_DISCONNECT is closed and reopened by the next search. A
   server that drops the reconnect too fails the whole search with the connection error.
-  `search-remote-cancel` stops only the search it names, and a request without a searchId
+  `search-remote-cancel` stops only the search it names, running or queued, which reports
+  `done` as superseded; a cancel of a finished search changes nothing. A request without a searchId
   is ignored. A term holding CR or LF, or a header name outside RFC 5322's field-name, fails
   the request before anything is sent: libetpan writes ASCII terms as quoted strings and
   escapes only `"` and `\`, so a CR LF inside one would end the SEARCH line and run whatever
   follows as a second command. A searchId that is not a string is ignored like a missing
   one, and the process stays up. A cancel that lands during the last folder's SEARCH still
-  keeps the search from reporting done, as does an error after the cancel.
+  ends the search as superseded rather than with its matches, as does an error after the
+  cancel. Every search reports `done` exactly once.
 source: "MailSync/SearchWorker.cpp"
 servers:
   - {fake: dovecot}
@@ -81,6 +84,14 @@ steps:
     as: queued
   - client.search_cancel: {of: queued}
   - wait: {seconds: 6}
+  - server.pause: {at: {hook: before_command, command: "^UID SEARCH", mailbox: INBOX, delay: 2}}
+  - client.search: {criteria: [subject, pineapple], wait: false}
+    as: running_replaced
+  - wait: {seconds: 0.5}
+  - client.search: {criteria: [subject, pineapple], wait: false}
+    as: replaced
+  - client.search: {criteria: [subject, archived]}
+    as: replacing
   - client.search: {criteria: [subject, "pineapple\r\nA999 DELETE Archive"]}
     as: crlf_term
   - client.search: {criteria: [header, "X-Mailer\r\nA998 DELETE Archive", harness]}
@@ -102,6 +113,7 @@ steps:
   - client.send: {type: search-remote-cancel, searchId: 123}
   - client.search: {criteria: [subject, archived]}
     as: after_bad_ids
+  - client.search_cancel: {of: after_bad_ids}
   - server.pause: {at: {hook: before_command, command: "^UID SEARCH", mailbox: Archive, delay: 3}}
   - client.search: {criteria: [subject, pineapple], folders: [Archive], wait: false}
     as: cancelled_last_folder
@@ -149,9 +161,11 @@ expect:
     empty_header_name: {error: "search header name is not an RFC 5322 field name"}
     utf8_header_name: {error: "search header name is not an RFC 5322 field name"}
     after_bad_ids: {message_ids: ["<archive@search.test>"]}
+    replacing: {message_ids: ["<archive@search.test>"]}
   server_has:
     Archive: ["<archive@search.test>"]
-  search_not_done: [superseded, cancelled, running, queued, cancelled_last_folder, cancelled_then_error]
+  search_superseded: [superseded, cancelled, running, queued, running_replaced, replaced, cancelled_last_folder, cancelled_then_error]
+  search_done_once: {}
   no_search_without_id: {}
   log_count:
     'Search connection idle, disconnecting': 6
