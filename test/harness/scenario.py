@@ -717,6 +717,9 @@ class ScenarioRun:
         if op == "sync_calendar":
             self.ms.sync_calendar()
             return
+        if op == "close_stdin":
+            self.ms.close_stdin()
+            return
         if op == "task":
             task = dict(arg)
             if "messages" in task:
