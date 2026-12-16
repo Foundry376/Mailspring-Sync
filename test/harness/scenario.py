@@ -1430,9 +1430,17 @@ class ScenarioRun:
     def expect_dav(self, arg: dict) -> list:
         """What the DAV server was asked and holds. `requests: {regex: n or {min, max}}` https
         requests by `METHOD [report] path`;
-        `holds: {collection: {resource: {has: [lines], lacks: [text]} or null}}`."""
+        `holds: {collection: {resource: {has: [lines], lacks: [text]} or null}}`;
+        `user_agent: value`, the User-Agent of every DAV and identity request."""
         dav = self._dav()
         out = []
+        if "user_agent" in arg:
+            for what, agents in (("DAV", [r.user_agent for r in dav.requests]), ("identity", dav.identity_user_agents)):
+                if not agents:
+                    out.append(f"no {what} requests to check the User-Agent of")
+                wrong = sorted({repr(a) for a in agents if a != arg["user_agent"]})
+                if wrong:
+                    out.append(f"{what} requests sent User-Agent {', '.join(wrong)}, expected {arg['user_agent']!r}")
         for pattern, want in (arg.get("requests") or {}).items():
             got = len([r for r in dav.requests if r.scheme == "https" and re.search(pattern, str(r))])
             low, high = (want.get("min", 0), want.get("max", got)) if isinstance(want, dict) else (want, want)

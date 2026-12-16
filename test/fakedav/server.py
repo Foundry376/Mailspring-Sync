@@ -58,6 +58,7 @@ class RecordedRequest:
     report: str          # the REPORT's root element, or ""
     authorized: bool
     status: int
+    user_agent: Optional[str]    # None when the request had no User-Agent header
 
     def __str__(self) -> str:
         return " ".join(filter(None, [self.method, self.report, self.path]))
@@ -83,6 +84,7 @@ class FakeDavServer:
         self.username = username
         self.store = DavStore()
         self.requests: list = []
+        self.identity_user_agents: list = []    # each identity request's User-Agent, None when it had none
         self.tls_failures: list = []    # why each failed handshake did, e.g. the engine not trusting the CA
         self._authorization = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
         self._tls_context = tls_context
@@ -361,7 +363,7 @@ class _DavHandler(_Handler):
         response = dav.respond(self.command, path, headers, body) if scheme == "https" else dav.respond_in_cleartext(path)
         report = re.search(r"<(?:\w+:)?([\w-]+)[\s>]", body.partition("?>")[2] or body) if self.command == "REPORT" else None
         dav.requests.append(RecordedRequest(time.time(), scheme, self.command, path, report.group(1) if report else "",
-                                            "authorization" in headers, response.status))
+                                            "authorization" in headers, response.status, headers.get("user-agent")))
         self._reply(response)
 
     do_GET = do_PROPFIND = do_REPORT = do_PUT = do_DELETE = do_POST = _serve
@@ -372,6 +374,7 @@ class _IdentityHandler(_Handler):
 
     def do_POST(self):
         self._body()
+        self.server.dav.identity_user_agents.append(self.headers.get("User-Agent"))
         if self.path != "/api/resolve-dav-hosts":
             return self._reply(Response(404))
         host = self.server.dav.host
