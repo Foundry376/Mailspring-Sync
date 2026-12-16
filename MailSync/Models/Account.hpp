@@ -73,6 +73,9 @@ public:
     void bindToQuery(SQLite::Statement * query);
     
     string containerFolder();
+
+    // The CalDAV server the user entered, or "" to discover one.
+    string caldavURL();
 };
 
 #endif /* Account_hpp */

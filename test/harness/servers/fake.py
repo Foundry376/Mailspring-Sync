@@ -49,7 +49,7 @@ class FakeServer(Server):
                  graph_generated_events: int = 0, graph_provider: str = "office365",
                  graph_contact_folders: Optional[list] = None, graph_contacts: Optional[list] = None,
                  graph_contacts_consented: bool = True, graph_contacts_page_size: int = 0,
-                 dav: Optional[str] = None, **kw):
+                 dav: Optional[str] = None, caldav_url: Optional[str] = None, **kw):
         self.personality_name = personality
         self.imap = FakeImapServer(personality, log_path=log_path, credentials=(self.username, self.password), **kw)
         self.gmail = self.imap.personality.gmail
@@ -102,6 +102,8 @@ class FakeServer(Server):
         if dav and graph:
             raise ValueError("`dav` and `graph` each stand in for the identity server; use one")
         self.dav = FakeDavServer(dav, self.username, self.password, local_tls().server_context) if dav else None
+        # The account's own `caldav_url` setting; {host} is the DAV server.
+        self.caldav_url = caldav_url
 
     def start(self):
         self.imap.start()
@@ -139,6 +141,8 @@ class FakeServer(Server):
             }
             if self.graph_shared_mailbox_owner:
                 kw["extra_settings"]["smtp_username"] = self.graph_shared_mailbox_owner
+        if self.caldav_url:
+            kw["extra_settings"] = {"caldav_url": self.caldav_url.format(host=self.dav.host)}
         return kw
 
     def engine_env(self) -> dict:

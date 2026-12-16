@@ -52,6 +52,8 @@ class DAVWorker {
     // runCalendars() can compare it against each calendar's DAV:owner. Empty when the
     // server named no principal, which leaves ownership unknown rather than wrong.
     string cachedCalPrincipalPath = "";
+    // What the server's hrefs lack compared with the URLs it answers at. See unreportedPathPrefix.
+    string calPathPrefix = "";
 
     bool validateCachedAddressBook();
     void removeContactsInBook(shared_ptr<ContactBook> ab);
@@ -73,6 +75,9 @@ public:
     
     shared_ptr<ContactBook> resolveAddressBook();
     string resolveCalendarHomeURL();
+
+    // The URL to request for an absolute path the calendar server gave in an href.
+    string calendarURLForPath(const string & baseURL, const string & path);
 
     // Returns the full https:// URL for a calendar collection path.
     // For Gmail, prepends calHost. For all other accounts, resolves

@@ -225,3 +225,8 @@ string Account::containerFolder() {
     json & s = _data["settings"];
     return s.count("container_folder") ? s["container_folder"].get<string>() : "";
 }
+
+string Account::caldavURL() {
+    json & s = _data["settings"];
+    return s.count("caldav_url") && s["caldav_url"].is_string() ? s["caldav_url"].get<string>() : "";
+}

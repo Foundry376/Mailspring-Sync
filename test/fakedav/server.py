@@ -129,6 +129,10 @@ class FakeDavServer:
                 return Response(301, headers={"Location": self.personality.well_known.format(host=self.host)})
             if path == "/" and self.personality.web_ui:
                 return Response(302, headers={"Location": self.personality.web_ui})
+            if self.personality.mount:
+                if not path.startswith(self.personality.mount + "/"):
+                    return Response(405)
+                path = path[len(self.personality.mount):]
             if headers.get("authorization") != self._authorization:
                 return Response(401, headers={"WWW-Authenticate": 'Basic realm="fakedav"'})
             handler = getattr(self, f"_{method.lower()}", None)

@@ -272,6 +272,9 @@ address_books:
 
 An event or card may also be its whole iCalendar or vCard text.
 
+`caldav_url: "https://{host}/path/"` on the entry sets the account's own CalDAV address, which the
+engine uses instead of discovery; `{host}` is the fake's host and port.
+
 - **Oracle.** `calendars_match_server: {}` and `contacts_match_server: {}` compare the engine's
   rows with the server's collections, hrefs and etags, as `db_matches_server` does for mail;
   `missing: [hrefs]` names what the engine rightly leaves out. `dav: {requests, holds}` checks
@@ -428,6 +431,9 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-event-write | create, edit, delete, and an edit refused with 412 takes the server's copy | fake +dav |
 | carddav-address-book-lists-itself | a sync-collection that lists the address book itself, and a 400 to a multiget naming it (iCloud): every card still stored | fake +dav ×2 |
 | carddav-sync-collection-in-pages | a sync-collection cut after two cards and marked with a 507 for the address book: the engine asks for the rest | fake +dav ×2 |
+| caldav-configured-url | a CalDAV URL with a path in the account's settings is the service root; .well-known isn't asked | fake +dav |
+| caldav-configured-host | a bare host in the account's settings goes through https and .well-known | fake +dav |
+| caldav-proxy-mount | a server whose hrefs leave out the path it is mounted at: sync, create, edit, conflict and delete | fake +dav |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |

@@ -379,6 +379,28 @@ static shared_ptr<DavXML> principalAtDiscoveryRoot(DAVWorker * worker, const str
     }
 }
 
+/*
+ The path prefix a server leaves out of its hrefs, or "". Open-Xchange behind a proxy that maps
+ /servlet/dav/ to its DAV root (domainFactory, December 2026) answers a PROPFIND of /servlet/dav/ with
+ an href of "/" and a principal of /principals/users/<id>, which the host only serves at
+ /servlet/dav/principals/users/<id>. The answer to a Depth 0 PROPFIND is about the requested resource, so
+ whatever the requested path has in front of the answered one is missing from every other href too.
+*/
+static string unreportedPathPrefix(const string & requestedURL, const string & answeredHref) {
+    if (answeredHref.empty() || answeredHref[0] != '/') return "";
+    size_t hostStart = requestedURL.find("://");
+    size_t pathStart = requestedURL.find("/", hostStart == string::npos ? 0 : hostStart + 3);
+    if (pathStart == string::npos) return "";
+
+    string requested = requestedURL.substr(pathStart);
+    string answered = answeredHref;
+    while (!requested.empty() && requested.back() == '/') requested.pop_back();
+    while (!answered.empty() && answered.back() == '/') answered.pop_back();
+    if (requested.size() <= answered.size()) return "";
+    size_t prefixLength = requested.size() - answered.size();
+    return requested.compare(prefixLength, string::npos, answered) == 0 ? requested.substr(0, prefixLength) : "";
+}
+
 // Rate limiting constants (RFC 6585/7231 compliance)
 static const int MAX_BACKOFF_MS = 60000;  // 1 minute max backoff
 static const int MIN_BACKOFF_MS = 100;    // 100ms minimum when backing off
@@ -849,16 +871,35 @@ void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
  Throws SyncException on transient errors; caller handles.
 */
 string DAVWorker::resolveCalendarHomeURL() {
-    string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
-    string imapHost = account->IMAPHost();
-    json payload = {{"domain", domain}, {"imapHost", imapHost}};
-    json result = PerformJSONRequest(
-        CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str())
-    );
-
     string caldavHost = "";
-    if (result.count("caldavHost")) {
-        caldavHost = result["caldavHost"].get<string>();
+    string calRoot = "";
+    string configured = account->caldavURL();
+
+    if (configured != "") {
+        // The user's own answer replaces the identity server's. With a path it is the service root;
+        // a bare host still goes through .well-known. Never cleartext: see wellKnownContextURL.
+        if (configured.find("://") == string::npos) {
+            configured = "https://" + configured;
+        }
+        if (configured.rfind("https://", 0) != 0) {
+            logger->warn("CalDAV: the configured server {} is not https, skipping calendar discovery", configured);
+            return "";
+        }
+        size_t pathStart = configured.find("/", strlen("https://"));
+        caldavHost = configured.substr(strlen("https://"), pathStart == string::npos ? string::npos : pathStart - strlen("https://"));
+        if (pathStart != string::npos && pathStart + 1 < configured.size()) {
+            calRoot = configured;
+        }
+    } else {
+        string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
+        string imapHost = account->IMAPHost();
+        json payload = {{"domain", domain}, {"imapHost", imapHost}};
+        json result = PerformJSONRequest(
+            CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str())
+        );
+        if (result.count("caldavHost")) {
+            caldavHost = result["caldavHost"].get<string>();
+        }
     }
     if (caldavHost == "") {
         return "";
@@ -866,8 +907,10 @@ string DAVWorker::resolveCalendarHomeURL() {
 
     // .well-known/caldav redirect to find service root
     long wellKnownStatus = 0;
-    string calRoot = wellKnownContextURL(logger, caldavHost, "caldav", &wellKnownStatus);
     bool rootIsGuess = false;
+    if (calRoot == "") {
+        calRoot = wellKnownContextURL(logger, caldavHost, "caldav", &wellKnownStatus);
+    }
     if (calRoot == "" || calRoot.find("/.well-known") != string::npos) {
         // With the scheme, so replacePath() resolves the principal's href against a full URL.
         calRoot = "https://" + caldavHost + "/";
@@ -885,11 +928,14 @@ string DAVWorker::resolveCalendarHomeURL() {
         logger->info("CalDAV: server returned no current-user-principal, skipping calendar discovery");
         return "";
     }
-    if (calPrincipalURL.find("://") == string::npos) {
-        calPrincipalURL = replacePath(calRoot, calPrincipalURL);
-    }
-
     cachedCalPrincipalPath = normalizeHref(calPrincipalURL);
+    calPathPrefix = unreportedPathPrefix(calRoot, principalDoc->nodeContentAtXPath("//D:response/D:href/text()"));
+    if (calPathPrefix != "") {
+        logger->info("CalDAV: the server's hrefs leave out {}, adding it to requests", calPathPrefix);
+    }
+    if (calPrincipalURL.find("://") == string::npos) {
+        calPrincipalURL = calendarURLForPath(calRoot, calPrincipalURL);
+    }
 
     // PROPFIND principal → calendar-home-set (RFC 4791 §6.2.1). Depth 0: at Depth 1 Nextcloud also
     // answers for the principal's calendar-proxy-read/-write children, and the last home set wins.
@@ -904,10 +950,15 @@ string DAVWorker::resolveCalendarHomeURL() {
         return "";
     }
     if (homeSetURL.find("://") == string::npos) {
-        homeSetURL = replacePath(calRoot, homeSetURL);
+        homeSetURL = calendarURLForPath(calRoot, homeSetURL);
     }
 
     return homeSetURL;
+}
+
+string DAVWorker::calendarURLForPath(const string & baseURL, const string & path) {
+    if (calPathPrefix == "") return replacePath(baseURL, path);
+    return replacePath(baseURL, calPathPrefix + (path.find("/") == 0 ? path : "/" + path));
 }
 
 string DAVWorker::resolvedCalendarURL(const string & calPath) {
@@ -930,7 +981,7 @@ string DAVWorker::resolvedCalendarURL(const string & calPath) {
     if (cachedCalendarHomeURL.empty()) {
         throw SyncException("no-caldav", "CalDAV is not available for this account", false);
     }
-    return replacePath(cachedCalendarHomeURL, calPath);
+    return calendarURLForPath(cachedCalendarHomeURL, calPath);
 }
 
 void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
@@ -1698,8 +1749,12 @@ void DAVWorker::runCalendars() {
     // Every response counts as listed, not only those passing the VEVENT filter: a 207 is
     // per-resource (RFC 4918 section 9.1), so an error propstat is not an unlisted calendar.
     // The home collection answers for itself too, and never counts.
-    const string homePath = normalizeHref(
+    string homePath = normalizeHref(
         calendarHomeURL.find("://") == string::npos ? "https://" + calendarHomeURL : calendarHomeURL);
+    const string homePrefix = normalizeHref(calPathPrefix);
+    if (homePrefix != "" && homePath.rfind(homePrefix + "/", 0) == 0) {
+        homePath = homePath.substr(homePrefix.size());   // the hrefs it is compared with lack it
+    }
     set<string> listedIds {};
     calendarSetDoc->evaluateXPath("//D:response", ([&](xmlNodePtr node) {
         auto path = calendarSetDoc->nodeContentAtXPath("./D:href/text()", node);
@@ -1855,7 +1910,7 @@ void DAVWorker::runCalendars() {
             // This fallback handles servers that don't support sync-collection (Robur, GMX),
             // return errors instead of graceful decline (Zimbra, Posteo), or have unreliable
             // implementations (Synology, DAViCal, Bedework, Nextcloud). See function comments.
-            string calURL = (path.find("://") != string::npos) ? path : replacePath(calendarHomeURL, path);
+            string calURL = (path.find("://") != string::npos) ? path : calendarURLForPath(calendarHomeURL, path);
             bool usedSyncToken = runForCalendarWithSyncToken(id, calURL, calendar);
             if (!usedSyncToken) {
                 runForCalendar(id, name, calURL);
@@ -2647,7 +2702,7 @@ void DAVWorker::writeAndResyncEvent(shared_ptr<Event> event, const string & icsD
         href = hrefForNewEvent(calendar->path(), event);
     }
 
-    string fullUrl = replacePath(calendarUrl, href);
+    string fullUrl = calendarURLForPath(calendarUrl, href);
     if (existingEtag != baseEtag && !isOwnWrite(event, existingEtag)) {
         logger->info("- {} changed on the server since the edit was made (etag {}, now {})", href, baseEtag, existingEtag);
         throw SyncException("etag-conflict", "Event was modified by another client. Please refresh and try again.", false);
@@ -2747,7 +2802,7 @@ void DAVWorker::deleteEvent(shared_ptr<Event> event) {
     }
 
     string calendarUrl = resolvedCalendarURL(calendar->path());
-    string fullUrl = replacePath(calendarUrl, href);
+    string fullUrl = calendarURLForPath(calendarUrl, href);
 
     // 4. Perform DELETE request with If-Match header if we have an etag
     string existingEtag = event->etag();
