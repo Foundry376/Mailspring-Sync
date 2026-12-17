@@ -111,7 +111,7 @@ Steps:
 | `server.dav_put: {collection, resource, data}`, `server.dav_delete: {collection, resource}`, `server.dav_create_calendar: {collection, name, events, ...}`, `server.dav_delete_collection: {collection}`, `server.dav_expire_sync_tokens: {collection}` | what another client, or the server, does to a calendar or address book (`caldav-*`) |
 | `force_scans: {}` | backdate `lastDeep`/`lastShallow` in the DB and wake (see Stopgaps) |
 | `db.sql: [statements]` | write the stopped engine's database (only under `restart: {before: [...]}`), to reproduce a stored state whose producing path is unknown; every derived layer must be written consistently |
-| `restart: {binary: path, before: [steps]}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen) |
+| `restart: {binary: path, args: [...], before: [steps]}` | stop and relaunch on the same database, optionally with another build or command-line options; `before:` runs steps while the engine is stopped (server state it did not watch happen) |
 | `snapshot: name`, `assert: {...}` | mid-scenario checkpoints |
 
 A scenario may also start on another build with a top-level `binary: ab/mailsync-0df7864`
@@ -128,6 +128,9 @@ A top-level `env: {NAME: value}` is added to the engine's environment on every l
 the knobs the engine reads from it: `ORPHAN_SWEEP_MAX_WAIT` (seconds; default one day) is how
 long the orphan sweep waits for a folder that has not been fully scanned, and `CALENDAR_SYNC_NOW`
 (seconds since the epoch) pins the calendar sync window's "now", so fixture events keep fixed dates.
+A top-level `args: [...]` is added to the `--mode sync` command line on every launch, for the
+options the client passes from its preferences, such as `--body-sync-days`; `restart: {args: [...]}`
+replaces them from that launch on, as when the user changes the preference.
 
 Expectations: `db_matches_server` (placements: every (folder, UID) on the server is a
 message locally with the same Message-ID and tracked flags, and nothing local is missing on

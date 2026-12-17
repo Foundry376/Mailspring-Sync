@@ -63,6 +63,7 @@ public:
     shared_ptr<Account> account;
 
     SyncWorker(shared_ptr<Account> account);
+    static void setBodySyncDays(int days);
     void configure();
     string lastLoginResponse();
     string lastLoginResponseCode();
@@ -139,9 +140,20 @@ private:
     
     long long countBodiesDownloaded(Folder & folder);
     long long countBodiesNeeded(Folder & folder);
-    time_t maxAgeForBodySync(Folder & folder);
+    double bodySyncCutoff();
     bool shouldCacheBodiesInFolder(Folder & folder);
     bool syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteStatus);
+
+    // --body-sync-days 0 only: per folder, the UIDs lo..hi whose copies were all found with a
+    // MessageBody row, so a pass checks only the copies outside them. See findMissingBodiesByUID.
+    struct StoredBodyUIDs {
+        time_t since;
+        long long uidvalidity;
+        long long lo;
+        long long hi;
+    };
+    map<string, StoredBodyUIDs> storedBodyUIDs;
+    StoredBodyUIDs findMissingBodiesByUID(Folder & folder, size_t limit, vector<string> & ids);
     void syncMessageBody(Message * message, Folder * preferredFolder);
 };
 
