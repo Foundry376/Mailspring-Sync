@@ -19,6 +19,8 @@ class Personality:
     web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
     sync_collection: bool = True               # RFC 6578
     refuse_tls: bool = False                   # every TLS connection is closed unanswered
+    # An address book's sync-collection lists the address book too, and a multiget naming it is a 400.
+    address_book_lists_itself: bool = False
 
 
 RADICALE = Personality("radicale")
@@ -40,6 +42,10 @@ PERSONALITIES = {p.name: p for p in [
     replace(RADICALE, name="without-sync-collection", sync_collection=False),
     # Someone on the network path drops TLS, leaving cleartext as the only answer.
     replace(RADICALE, name="tls-refused", refuse_tls=True),
+    # iCloud, on a first contact sync: its address book comes first in the listing, its href without
+    # the trailing slash, with an etag. iCloud calendars don't list themselves.
+    # https://community.getmailspring.com/t/icloud-contacts-never-sync-in-2-0-2-400-bad-request-after-sync-collection/14742
+    replace(RADICALE, name="address-book-lists-itself", address_book_lists_itself=True),
 ]}
 
 

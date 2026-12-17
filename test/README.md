@@ -426,6 +426,7 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-remote-changes | events and calendars added, edited and deleted by another client; an unchanged calendar is skipped | fake +dav ×2 |
 | caldav-sync-token-expired | a refused sync-token restarts the sync without one | fake +dav |
 | caldav-event-write | create, edit, delete, and an edit refused with 412 takes the server's copy | fake +dav |
+| carddav-address-book-lists-itself | a sync-collection that lists the address book itself, and a 400 to a multiget naming it (iCloud): every card still stored | fake +dav ×2 |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |
