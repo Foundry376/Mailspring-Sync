@@ -58,6 +58,7 @@ class RecordedRequest:
     report: str          # the REPORT's root element, or ""
     authorized: bool
     status: int
+    user_agent: str      # "" when the request had none
 
     def __str__(self) -> str:
         return " ".join(filter(None, [self.method, self.report, self.path]))
@@ -361,7 +362,7 @@ class _DavHandler(_Handler):
         response = dav.respond(self.command, path, headers, body) if scheme == "https" else dav.respond_in_cleartext(path)
         report = re.search(r"<(?:\w+:)?([\w-]+)[\s>]", body.partition("?>")[2] or body) if self.command == "REPORT" else None
         dav.requests.append(RecordedRequest(time.time(), scheme, self.command, path, report.group(1) if report else "",
-                                            "authorization" in headers, response.status))
+                                            "authorization" in headers, response.status, headers.get("user-agent", "")))
         self._reply(response)
 
     do_GET = do_PROPFIND = do_REPORT = do_PUT = do_DELETE = do_POST = _serve

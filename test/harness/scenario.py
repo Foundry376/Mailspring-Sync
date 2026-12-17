@@ -330,13 +330,18 @@ class ScenarioRun:
 
     def _dav_problems(self) -> list:
         """Checked after every scenario with a DAV server, like the invariants: the engine never
-        makes a DAV request in cleartext, where its Authorization header would be readable."""
+        makes a DAV request in cleartext, where its Authorization header would be readable, and
+        names itself in every one (a missing User-Agent gets IPs banned by some hosts)."""
         dav = getattr(self.server, "dav", None)
         if dav is None:
             return []
         cleartext = [r for r in dav.requests if r.scheme == "http"]
         problems = [f"{len(cleartext)} cleartext DAV requests, {sum(r.authorized for r in cleartext)} with the "
                     f"password: {[str(r) for r in cleartext]}"] if cleartext else []
+        unnamed = [r for r in dav.requests if r.user_agent != "Mailspring"]
+        if unnamed:
+            problems.append(f"{len(unnamed)} DAV requests without the Mailspring User-Agent, first "
+                            f"{unnamed[0]} with {unnamed[0].user_agent!r}")
         if self.failures and dav.tls_failures:
             problems.append(f"TLS handshakes failed ({dav.tls_failures[0]}): the engine does not trust the test CA. "
                             "macOS ignores harness/tls's preload for a binary signed with the hardened runtime.")
