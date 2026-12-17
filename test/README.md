@@ -286,6 +286,8 @@ An event or card may also be its whole iCalendar or vCard text.
   certificate checks still run, and no system trust store changes. The same port also answers
   http, as an attacker would: **every scenario with a DAV server fails if the engine makes a
   cleartext DAV request**, without listing it.
+- **User-Agent.** Every scenario with a DAV server also fails if a DAV request doesn't name
+  itself `Mailspring`: some hosts ban the IP of a client with no User-Agent.
 - **Personalities** (`fakedav/personalities.py`) follow the rules above: `radicale` is the
   baseline, and `conformance/test_dav_conformance.py` holds it to the real Radicale, in-process,
   for each request `DAVWorker` makes; the others are named differences with a source. Extend a
