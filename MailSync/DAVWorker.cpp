@@ -1272,8 +1272,6 @@ bool DAVWorker::runForAddressBookWithSyncToken(shared_ptr<ContactBook> ab, int r
         hasMorePages = http507Received;
         syncDoc->evaluateXPath("//D:response", ([&](xmlNodePtr node) {
             auto href = syncDoc->nodeContentAtXPath(".//D:href/text()", node);
-            // iCloud lists the address book itself, with an etag, and answers 400 to any multiget naming it.
-            if (normalizeHref(href) == bookPath) return;
             // RFC 6578 Section 3.5: Deleted resources have <D:status> as DIRECT child of <D:response>
             // (not inside <D:propstat>). Using "./D:status" (direct child) instead of ".//D:status"
             // (any descendant) to avoid misinterpreting propstat-level 404s (property not available)
@@ -1287,6 +1285,8 @@ bool DAVWorker::runForAddressBookWithSyncToken(shared_ptr<ContactBook> ab, int r
             } else if (status.find("404") != string::npos) {
                 // Item was deleted on server (RFC 6578 section 3.5)
                 deletedHrefs.push_back(href);
+            } else if (normalizeHref(href) == bookPath) {
+                // iCloud lists the address book itself, with an etag, and answers 400 to any multiget naming it.
             } else {
                 auto etag = syncDoc->nodeContentAtXPath(".//D:getetag/text()", node);
                 auto vcardData = syncDoc->nodeContentAtXPath(".//carddav:address-data/text()", node);

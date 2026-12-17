@@ -294,7 +294,7 @@ An event or card may also be its whole iCalendar or vCard text.
   probe there before relying on new behaviour in the fake.
 - Each run's `dav.log` lists every request the engine made.
 
-Not covered yet: 507 truncated sync-collection pages, 429 / 503 with Retry-After, contact writes,
+Not covered yet: a sync-collection answered with an HTTP 507, 429 / 503 with Retry-After, contact writes,
 the Google-only paths, percent-encoded and absolute hrefs, and real servers as kinds of their own
 (Cyrus, already in `servers/`, also serves CalDAV and CardDAV).
 
@@ -427,6 +427,7 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-sync-token-expired | a refused sync-token restarts the sync without one | fake +dav |
 | caldav-event-write | create, edit, delete, and an edit refused with 412 takes the server's copy | fake +dav |
 | carddav-address-book-lists-itself | a sync-collection that lists the address book itself, and a 400 to a multiget naming it (iCloud): every card still stored | fake +dav ×2 |
+| carddav-sync-collection-in-pages | a sync-collection cut after two cards and marked with a 507 for the address book: the engine asks for the rest | fake +dav ×2 |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |

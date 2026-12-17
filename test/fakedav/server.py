@@ -218,11 +218,19 @@ class FakeDavServer:
             if not self.personality.sync_collection:
                 return _error(403, "d:supported-report")
             token = (query.findtext(tag("d:sync-token")) or "").strip()
-            names = collection.changed_since(token)
+            if self.personality.sync_collection_page:
+                page = collection.page_since(token, self.personality.sync_collection_page)
+                names, next_token, truncated = page if page else (None, "", False)
+            else:
+                names, next_token, truncated = collection.changed_since(token), collection.sync_token, False
             if names is None:
                 return _error(403, "d:valid-sync-token")
             names = [n for n in names if n]
-            multistatus.append(element("d:sync-token", text=collection.sync_token))
+            multistatus.append(element("d:sync-token", text=next_token))
+            if truncated:
+                # RFC 6578 section 3.6: a response for the Request-URI with a 507 status
+                multistatus.append(element("d:response", element("d:href", text=self.collection_path(collection)),
+                                           element("d:status", text="HTTP/1.1 507 Insufficient Storage")))
             if self._lists_itself(collection):
                 multistatus.append(self._properties(self.collection_path(collection).rstrip("/"),
                                                     [element("d:getetag", text=f"book{len(collection.changes)}")],
