@@ -275,6 +275,12 @@ An event or card may also be its whole iCalendar or vCard text.
 `caldav_url: "https://{host}/path/"` on the entry sets the account's own CalDAV address, which the
 engine uses instead of discovery; `{host}` is the fake's host and port.
 
+`calendar_dav: {personality, username, password}` on the entry adds a calendar server of its own,
+apart from the mail host, that accepts only that login. It holds the `calendars`; the account gets
+its address as `caldav_url` and the login as `caldav_username` and `caldav_password` (no username:
+the mail username). `dav` keeps the address books. After every such scenario the harness fails it
+if the mail password reached the calendar server. `dav: {server: calendar, ...}` checks that server.
+
 - **Oracle.** `calendars_match_server: {}` and `contacts_match_server: {}` compare the engine's
   rows with the server's collections, hrefs and etags, as `db_matches_server` does for mail;
   `missing: [hrefs]` names what the engine rightly leaves out. `dav: {requests, holds}` checks
@@ -434,6 +440,8 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-configured-url | a CalDAV URL with a path in the account's settings is the service root; .well-known isn't asked | fake +dav |
 | caldav-configured-host | a bare host in the account's settings goes through https and .well-known | fake +dav |
 | caldav-proxy-mount | a server whose hrefs leave out the path it is mounted at: sync, create, edit, conflict and delete | fake +dav |
+| caldav-separate-login | a calendar server with its own username and password: discovery, sync, create and delete use it; contacts keep the mail login | fake +dav ×2 |
+| caldav-separate-password | a calendar password without a username goes with the mail username | fake +dav ×2 |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |

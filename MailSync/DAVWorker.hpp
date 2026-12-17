@@ -32,6 +32,9 @@ using namespace std;
 
 typedef string ETAG;
 
+// The service a request belongs to. It decides the login: see getAuthorizationHeader().
+enum class DAVService { Contacts, Calendar };
+
 class DAVWorker {
     MailStore * store;
     shared_ptr<spdlog::logger> logger;
@@ -104,9 +107,10 @@ public:
     void writeAndResyncEvent(shared_ptr<Event> event, const string & icsData, const string & baseEtag, const set<string> & ownAddresses);
     void deleteEvent(shared_ptr<Event> event);
 
-    const string getAuthorizationHeader();
+    // Which login a request uses: calendars can have their own, contacts use the mail login.
+    const string getAuthorizationHeader(DAVService service);
 
-    shared_ptr<DavXML> performXMLRequest(string path, string method, string payload = "", string depth = "1");
+    shared_ptr<DavXML> performXMLRequest(DAVService service, string path, string method, string payload = "", string depth = "1");
     string performVCardRequest(string _url, string method, string vcard = "", ETAG existingEtag = "");
     string performICSRequest(string url, string method, string icsData, ETAG existingEtag = "");
     

@@ -230,3 +230,13 @@ string Account::caldavURL() {
     json & s = _data["settings"];
     return s.count("caldav_url") && s["caldav_url"].is_string() ? s["caldav_url"].get<string>() : "";
 }
+
+string Account::caldavUsername() {
+    json & s = _data["settings"];
+    return s.count("caldav_username") && s["caldav_username"].is_string() ? s["caldav_username"].get<string>() : "";
+}
+
+string Account::caldavPassword() {
+    json & s = _data["settings"];
+    return s.count("caldav_password") && s["caldav_password"].is_string() ? s["caldav_password"].get<string>() : "";
+}

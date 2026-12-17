@@ -59,6 +59,7 @@ class RecordedRequest:
     authorized: bool
     status: int
     user_agent: str      # "" when the request had none
+    authorization: str = ""   # the header as sent, so a check can tell whose password it carried
 
     def __str__(self) -> str:
         return " ".join(filter(None, [self.method, self.report, self.path]))
@@ -327,6 +328,14 @@ class FakeDavServer:
     def host(self) -> str:
         return f"127.0.0.1:{self.port}"
 
+    def passwords_sent(self) -> set:
+        """Every password the requests' Basic Authorization headers carried."""
+        out = set()
+        for r in self.requests:
+            if r.authorization.startswith("Basic "):
+                out.add(base64.b64decode(r.authorization[len("Basic "):]).decode().partition(":")[2])
+        return out
+
     def transcript(self) -> str:
         """Every request, for the run's artifacts."""
         lines = [f"{time.strftime('%H:%M:%S', time.localtime(r.at))} {r.scheme} {r} -> {r.status}"
@@ -383,7 +392,8 @@ class _DavHandler(_Handler):
         response = dav.respond(self.command, path, headers, body) if scheme == "https" else dav.respond_in_cleartext(path)
         report = re.search(r"<(?:\w+:)?([\w-]+)[\s>]", body.partition("?>")[2] or body) if self.command == "REPORT" else None
         dav.requests.append(RecordedRequest(time.time(), scheme, self.command, path, report.group(1) if report else "",
-                                            "authorization" in headers, response.status, headers.get("user-agent", "")))
+                                            "authorization" in headers, response.status, headers.get("user-agent", ""),
+                                            headers.get("authorization", "")))
         self._reply(response)
 
     do_GET = do_PROPFIND = do_REPORT = do_PUT = do_DELETE = do_POST = _serve

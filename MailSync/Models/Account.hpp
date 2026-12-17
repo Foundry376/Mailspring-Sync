@@ -76,6 +76,11 @@ public:
 
     // The CalDAV server the user entered, or "" to discover one.
     string caldavURL();
+
+    // A login for the calendar server only, or "" to use the IMAP login. An empty username with
+    // a password set means the IMAP username.
+    string caldavUsername();
+    string caldavPassword();
 };
 
 #endif /* Account_hpp */
