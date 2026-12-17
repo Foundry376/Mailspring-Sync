@@ -956,6 +956,40 @@ string DAVWorker::resolveCalendarHomeURL() {
     return homeSetURL;
 }
 
+/*
+ The account's calendars come from one server at a time, and it can change: the user enters
+ another address in the account's settings, or clears it. Pruning in runCalendars() can't
+ notice, since it only acts on a listing that matches calendars held here, and a server that
+ is gone, or answers that it has no CalDAV, lists nothing. So the calendar home is remembered,
+ and when discovery gives a definite answer naming another one, or none, the calendars and
+ events of the previous server are removed. Errors that may pass (offline, 5xx, a 401 from a
+ mistyped password) never get here.
+
+ With nothing remembered (accounts synced before this), a calendar home is adopted as it is.
+ With no calendar server, nothing held can sync, so it is removed either way.
+ Returns whether calendars were removed.
+*/
+bool DAVWorker::forgetCalendarsOfAnotherServer(const string & homeURL) {
+    const string key = "caldav-home-" + account->id();
+    const string current = homeURL == "" ? "none" : homeURL;
+    const string previous = store->getKeyValue(key);
+    if (previous == current) {
+        return false;
+    }
+    bool removedAny = false;
+    if (previous != "" || current == "none") {
+        auto calendars = store->findAll<Calendar>(Query().equal("accountId", account->id()));
+        for (auto & calendar : calendars) {
+            size_t removed = store->removeCalendarAndEvents(calendar.get());
+            logger->info("Removed calendar '{}' and its {} events; the account's calendar server is now {}",
+                         calendar->name(), removed, current);
+            removedAny = true;
+        }
+    }
+    store->saveKeyValue(key, current);
+    return removedAny;
+}
+
 string DAVWorker::calendarURLForPath(const string & baseURL, const string & path) {
     if (calPathPrefix == "") return replacePath(baseURL, path);
     return replacePath(baseURL, calPathPrefix + (path.find("/") == 0 ? path : "/" + path));
@@ -977,6 +1011,10 @@ string DAVWorker::resolvedCalendarURL(const string & calPath) {
     if (!calendarsDiscoveryComplete) {
         cachedCalendarHomeURL = resolveCalendarHomeURL();
         calendarsDiscoveryComplete = true;
+        // The calendar of the event being written may belong to the previous server.
+        if (forgetCalendarsOfAnotherServer(cachedCalendarHomeURL)) {
+            throw SyncException("calendar-server-changed", "The account's calendar server has changed", false);
+        }
     }
     if (cachedCalendarHomeURL.empty()) {
         throw SyncException("no-caldav", "CalDAV is not available for this account", false);
@@ -1678,6 +1716,7 @@ void DAVWorker::runCalendars() {
                 logger->info("Performing CalDAV calendar home-set discovery");
                 cachedCalendarHomeURL = resolveCalendarHomeURL();
                 calendarsDiscoveryComplete = true;
+                forgetCalendarsOfAnotherServer(cachedCalendarHomeURL);
             } catch (SyncException & e) {
                 if (e.key.find("404") != string::npos ||
                     e.key.find("405") != string::npos ||
@@ -1685,6 +1724,7 @@ void DAVWorker::runCalendars() {
                     logger->info("CalDAV not supported by server ({}), skipping calendar sync", e.key);
                     calendarsDiscoveryComplete = true;
                     cachedCalendarHomeURL = "";
+                    forgetCalendarsOfAnotherServer("");
                     return;
                 }
                 if (e.isOffline()) {

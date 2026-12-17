@@ -453,6 +453,13 @@ class ScenarioRun:
         for step in arg.get("before") or []:
             self.run_step(step, allow_client=False)
         account = self.ms.account
+        # `settings:` changes the account's settings, as "Update Settings..." in the app does;
+        # a null removes one.
+        for key, value in (arg.get("settings") or {}).items():
+            if value is None:
+                account["settings"].pop(key, None)
+            else:
+                account["settings"][key] = value
         # Without `binary:` the restart lands on the build under test, whatever the scenario
         # started on. Relative paths resolve against test/, like the top-level `binary:`.
         binary = self._binary_path(arg["binary"]) if arg.get("binary") else self.binary

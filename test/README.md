@@ -111,7 +111,7 @@ Steps:
 | `server.dav_put: {collection, resource, data}`, `server.dav_delete: {collection, resource}`, `server.dav_create_calendar: {collection, name, events, ...}`, `server.dav_delete_collection: {collection}`, `server.dav_expire_sync_tokens: {collection}` | what another client, or the server, does to a calendar or address book (`caldav-*`) |
 | `force_scans: {}` | backdate `lastDeep`/`lastShallow` in the DB and wake (see Stopgaps) |
 | `db.sql: [statements]` | write the stopped engine's database (only under `restart: {before: [...]}`), to reproduce a stored state whose producing path is unknown; every derived layer must be written consistently |
-| `restart: {binary: path, before: [steps]}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen) |
+| `restart: {binary: path, before: [steps], settings: {key: value}}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen); `settings:` changes the account's settings as "Update Settings..." does, a null removing one |
 | `snapshot: name`, `assert: {...}` | mid-scenario checkpoints |
 
 A scenario may also start on another build with a top-level `binary: ab/mailsync-0df7864`
@@ -442,6 +442,8 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-proxy-mount | a server whose hrefs leave out the path it is mounted at: sync, create, edit, conflict and delete | fake +dav |
 | caldav-separate-login | a calendar server with its own username and password: discovery, sync, create and delete use it; contacts keep the mail login | fake +dav ×2 |
 | caldav-separate-password | a calendar password without a username goes with the mail username | fake +dav ×2 |
+| caldav-server-changed | clearing the calendar settings moves the calendars to the server discovery names; the old server's calendars and events go, contacts stay | fake +dav ×2 |
+| caldav-server-login-refused | a mistyped calendar password (401) removes nothing; the right one resumes sync | fake +dav ×2 |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |

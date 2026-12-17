@@ -78,6 +78,8 @@ public:
     
     shared_ptr<ContactBook> resolveAddressBook();
     string resolveCalendarHomeURL();
+    // Removes the calendars of a server other than the one discovery just named; see the .cpp.
+    bool forgetCalendarsOfAnotherServer(const string & homeURL);
 
     // The URL to request for an absolute path the calendar server gave in an href.
     string calendarURLForPath(const string & baseURL, const string & path);
