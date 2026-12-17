@@ -218,15 +218,29 @@ class FakeDavServer:
             if not self.personality.sync_collection:
                 return _error(403, "d:supported-report")
             token = (query.findtext(tag("d:sync-token")) or "").strip()
-            names = collection.changed_since(token)
+            if self.personality.sync_collection_page:
+                page = collection.page_since(token, self.personality.sync_collection_page)
+                names, next_token, truncated = page if page else (None, "", False)
+            else:
+                names, next_token, truncated = collection.changed_since(token), collection.sync_token, False
             if names is None:
                 return _error(403, "d:valid-sync-token")
             names = [n for n in names if n]
-            multistatus.append(element("d:sync-token", text=collection.sync_token))
+            multistatus.append(element("d:sync-token", text=next_token))
+            if truncated:
+                # RFC 6578 section 3.6: a response for the Request-URI with a 507 status
+                multistatus.append(element("d:response", element("d:href", text=self.collection_path(collection)),
+                                           element("d:status", text="HTTP/1.1 507 Insufficient Storage")))
+            if self._lists_itself(collection):
+                multistatus.append(self._properties(self.collection_path(collection).rstrip("/"),
+                                                    [element("d:getetag", text=f"book{len(collection.changes)}")],
+                                                    requested))
         elif query.tag in (tag("c:calendar-multiget"), tag("card:addressbook-multiget")):
             names = []
             for href in query.findall(tag("d:href")):
                 found, name = self._find(urlparse(href.text).path)
+                if found is collection and not name and self._lists_itself(collection):
+                    return Response(400, "Bad Request")
                 if found is collection and name:
                     names.append(name)
                 else:
@@ -239,6 +253,9 @@ class FakeDavServer:
             return _error(403, "d:supported-report")
         multistatus.extend(self._resource(collection, name, requested) for name in names)
         return _xml(multistatus)
+
+    def _lists_itself(self, collection: Collection) -> bool:
+        return self.personality.address_book_lists_itself and collection.kind == "address_book"
 
     def _refusal(self, collection: Collection, name: str, headers: dict) -> Optional[Response]:
         existing = collection.resources.get(name)

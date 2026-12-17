@@ -1,0 +1,26 @@
+name: carddav-sync-collection-in-pages
+description: >
+  The first contact pass stores every card from a server that cuts its sync-collection result
+  after two cards and marks the cut with a 507 response for the address book itself: the engine
+  asks again with the new token until a page comes back whole.
+source: RFC 6578 section 3.6
+servers:
+  - {fake: dovecot, dav: radicale}
+  - {fake: dovecot, dav: sync-collection-in-pages}
+mailboxes:
+  INBOX: {messages: 1}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+      sam.vcf: {uid: uid-sam, name: Sam, email: sam@example.net}
+      kim.vcf: {uid: uid-kim, name: Kim, email: kim@example.net}
+      lee.vcf: {uid: uid-lee, name: Lee, email: lee@example.net}
+      ash.vcf: {uid: uid-ash, name: Ash, email: ash@example.net}
+steps:
+  # The first contact pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}}, timeout: 60}
+expect:
+  contacts_match_server: {}
+  running: true

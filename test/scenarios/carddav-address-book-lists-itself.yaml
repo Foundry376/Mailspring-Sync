@@ -1,0 +1,23 @@
+name: carddav-address-book-lists-itself
+description: >
+  The first contact pass stores every card, also from a server whose sync-collection lists the
+  address book itself, with an etag, and which refuses with a 400 any addressbook-multiget that
+  names it, as iCloud does.
+source: RFC 6578, iCloud (community.getmailspring.com/t/14742)
+servers:
+  - {fake: dovecot, dav: radicale}
+  - {fake: dovecot, dav: address-book-lists-itself}
+mailboxes:
+  INBOX: {messages: 1}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+      sam.vcf: {uid: uid-sam, name: Sam, email: sam@example.net}
+steps:
+  # The first contact pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}}, timeout: 60}
+expect:
+  contacts_match_server: {}
+  running: true
