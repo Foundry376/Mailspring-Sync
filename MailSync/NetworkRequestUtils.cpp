@@ -166,7 +166,7 @@ static int _verifyPeerWithSecTrust(void * clientp, char *, char *, int, int) {
 CURL * CreateCurlHandle() {
     CURL * curl_handle = curl_easy_init();
     // libcurl sends no User-Agent by default, and some hosts' bot filters ban the IP of a client
-    // without one: https://community.getmailspring.com/t/14690
+    // without one.
     curl_easy_setopt(curl_handle, CURLOPT_USERAGENT, "Mailspring");
 #if __APPLE__
     // CURLINFO_CERTINFO is only filled in for a new connection, so a reused one would have no
