@@ -1,0 +1,211 @@
+name: attachment-filenames-rfc2231
+description: Decode RFC 2231 attachment filenames, preserve legacy filename support, and fall back to the ordinary filename when an extended parameter is invalid.
+servers:
+- fake: dovecot
+mailboxes:
+  INBOX: {}
+setup:
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: ASCII filename
+      attachment:
+      - report.pdf
+      - test payload
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2231 both
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: name*=UTF-8''%E8%B3%87%E6%96%99.pdf
+      attachment_filename_param: filename*=UTF-8''%E8%B3%87%E6%96%99.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2231 filename only
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename*=UTF-8''%E8%B3%87%E6%96%99.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2231 name only
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: name*=UTF-8''%E8%B3%87%E6%96%99.pdf
+      attachment_filename_param: ''
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2231 spaces and plus
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename*=UTF-8''%E8%B3%87%E6%96%99%20A%2BB.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2231 long filename
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename*=UTF-8''%E6%94%BE%E5%B0%84%E7%B7%9A%E6%B2%BB%E7%99%82%E8%A8%88%E7%94%BB%E8%A9%95%E4%BE%A1%E5%A0%B1%E5%91%8A%E6%9B%B8.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2231 continuation
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename*0*=UTF-8''%E8%B3%87; filename*1*=%E6%96%99.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2231 Latin1
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename*=ISO-8859-1''caf%E9.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2047 filename
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="=?UTF-8?B?6LOH5paZLnBkZg==?="
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: RFC2231 precedence
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: name="old.pdf"
+      attachment_filename_param: filename="old.pdf"; filename*=UTF-8''%E8%B3%87%E6%96%99.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: Invalid percent escape
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="safe.pdf"; filename*=UTF-8''bad%ZZ.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: Missing continuation segment
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="safe.pdf"; filename*0*=UTF-8''part; filename*2*=two.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: NUL byte
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="safe.pdf"; filename*=UTF-8''bad%00.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: Newline
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="safe.pdf"; filename*=UTF-8''bad%0A.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: Forward slash
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="safe.pdf"; filename*=UTF-8''dir%2Ffile.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: Backslash
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="safe.pdf"; filename*=UTF-8''dir%5Cfile.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: Drive letter
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="safe.pdf"; filename*=UTF-8''C%3Afile.pdf
+- server.append:
+    mailbox: INBOX
+    messages:
+      subject: Unknown charset
+      attachment:
+      - report.pdf
+      - test payload
+      attachment_name_param: ''
+      attachment_filename_param: filename="safe.pdf"; filename*=X-UNKNOWN-CHARSET''%E8%B3%87.pdf
+steps:
+- wait: quiescent
+expect:
+  db_matches_server: {}
+  counts:
+    INBOX: 18
+  attachment_filenames:
+    ASCII filename:
+    - report.pdf
+    RFC2231 both:
+    - "\u8CC7\u6599.pdf"
+    RFC2231 filename only:
+    - "\u8CC7\u6599.pdf"
+    RFC2231 name only:
+    - "\u8CC7\u6599.pdf"
+    RFC2231 spaces and plus:
+    - "\u8CC7\u6599 A+B.pdf"
+    RFC2231 long filename:
+    - "\u653E\u5C04\u7DDA\u6CBB\u7642\u8A08\u753B\u8A55\u4FA1\u5831\u544A\u66F8.pdf"
+    RFC2231 continuation:
+    - "\u8CC7\u6599.pdf"
+    RFC2231 Latin1:
+    - "caf\xE9.pdf"
+    RFC2047 filename:
+    - "\u8CC7\u6599.pdf"
+    RFC2231 precedence:
+    - "\u8CC7\u6599.pdf"
+    Invalid percent escape:
+    - safe.pdf
+    Missing continuation segment:
+    - safe.pdf
+    NUL byte:
+    - safe.pdf
+    Newline:
+    - safe.pdf
+    Forward slash:
+    - safe.pdf
+    Backslash:
+    - safe.pdf
+    Drive letter:
+    - safe.pdf
+    Unknown charset:
+    - safe.pdf
+  running: true
