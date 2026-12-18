@@ -11,7 +11,7 @@ from fakeimap import FakeImapServer, Store  # noqa: E402
 from fakeimap.smtp import FakeSmtpServer  # noqa: E402
 from fakeimap.graph import FakeGraphServer  # noqa: E402
 from fakedav import FakeDavServer  # noqa: E402
-from ..tls import local_tls
+from ..tls import local_tls, untrusted_server_context
 from .base import Server
 
 
@@ -116,9 +116,12 @@ class FakeServer(Server):
             if not dav:
                 raise ValueError("`calendar_dav` needs `dav`, which stands in for the identity server")
             login = (calendar_dav.get("username"), calendar_dav["password"])
+            # `self_signed: true` serves a certificate the engine doesn't trust.
+            context = untrusted_server_context() if calendar_dav.get("self_signed") else local_tls().server_context
             self.calendar_dav = FakeDavServer(calendar_dav.get("personality", "radicale"), login[0] or self.username,
-                                              login[1], local_tls().server_context)
-            self.calendar_login = login
+                                              login[1], context)
+            # `entered_password:` is what the account holds instead, a mistyped one.
+            self.calendar_login = (login[0], calendar_dav.get("entered_password", login[1]))
 
     def start(self):
         self.imap.start()

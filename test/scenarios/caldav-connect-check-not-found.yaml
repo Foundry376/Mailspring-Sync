@@ -1,0 +1,18 @@
+name: caldav-connect-check-not-found
+description: >
+  A calendar address where nothing names a calendar fails "Connect Account" with "not found" for
+  the calendar server.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: radicale, caldav_url: "https://{host}/nothing-here/"}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: ErrorCalendarNotFound
+    error_service: caldav
+    # Stopped before SMTP, whose check sends the user a test email on every try.
+    log_absent: ["----------SMTP----------"]
+  running: true

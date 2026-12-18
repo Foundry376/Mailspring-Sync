@@ -280,6 +280,8 @@ apart from the mail host, that accepts only that login. It holds the `calendars`
 its address as `caldav_url` and the login as `caldav_username` and `caldav_password` (no username:
 the mail username). `dav` keeps the address books. After every such scenario the harness fails it
 if the mail password reached the calendar server. `dav: {server: calendar, ...}` checks that server.
+`self_signed: true` gives it a certificate the engine doesn't trust, and `entered_password:` puts
+that password in the account instead of the right one.
 
 - **Oracle.** `calendars_match_server: {}` and `contacts_match_server: {}` compare the engine's
   rows with the server's collections, hrefs and etags, as `db_matches_server` does for mail;
@@ -443,6 +445,7 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-separate-login | a calendar server with its own username and password: discovery, sync, create and delete use it; contacts keep the mail login | fake +dav ×2 |
 | caldav-separate-password | a calendar password without a username goes with the mail username | fake +dav ×2 |
 | caldav-server-changed | clearing the calendar settings moves the calendars to the server discovery names; the old server's calendars and events go, contacts stay | fake +dav ×2 |
+| caldav-connect-check (+ -login-refused, -self-signed, -not-found) | `--mode test` checks a calendar server entered in the settings, before SMTP sends its test email: passes, or fails for the calendar (SMTP not tried) with `ErrorAuthentication`, `ErrorCalendarCertificate` or `ErrorCalendarNotFound` | fake +smtp +dav (×2) |
 | caldav-server-login-refused | a mistyped calendar password (401) removes nothing; the right one resumes sync | fake +dav ×2 |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
