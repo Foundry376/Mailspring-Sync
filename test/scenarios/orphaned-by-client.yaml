@@ -1,0 +1,17 @@
+name: orphaned-by-client
+description: >
+  The client goes away without stopping mailsync, so its stdin closes. Thirty seconds later
+  the engine exits with status 141 and says why in its log. Its worker threads are still
+  running then, so exit() hung in a static condition variable's destructor.
+source: runListenOnMainThread; Foundry376/Mailspring-Sync#212
+servers:
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 3}
+steps:
+  - wait: quiescent
+  - client.close_stdin: {}
+  - wait: {expect: {exit: 141}, timeout: 60}
+expect:
+  exit: 141
+  log_present: ["stdin closed for 30s, so the client is gone: exiting"]

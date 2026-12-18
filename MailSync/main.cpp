@@ -1018,9 +1018,11 @@ void runListenOnMainThread(shared_ptr<Account> account) {
                 lostCINAt = time(0);
             }
             if (time(0) - lostCINAt > 30) {
-                // note: don't run termination / stack trace handlers,
-                // just exit.
-                std::exit(141);
+                // _Exit, as SIGTERM from the client would: exit() runs static destructors while the
+                // worker threads still wait on them, and glibc's pthread_cond_destroy then blocks (#212).
+                spdlog::get("logger")->info("stdin closed for 30s, so the client is gone: exiting");
+                spdlog::get("logger")->flush();
+                std::_Exit(141);
             }
 			std::this_thread::sleep_for(std::chrono::microseconds(1000));
         }
