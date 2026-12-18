@@ -458,6 +458,37 @@ static json _rejectedCertificate(string service, string host, unsigned int port,
     return certificate;
 }
 
+// Whether the calendar server entered in the account's settings answers with a calendar home.
+// Returns "" when it does, or the error code for the client: the certificate is not trusted,
+// the login is refused, nothing names a calendar there, or the server can't be reached.
+// Only a server the user entered is checked: a calendar problem never stops mail sync, so a
+// discovered one isn't the user's to fix here.
+static string _testCalendarServer(shared_ptr<Account> account) {
+    try {
+        DAVWorker worker(account);
+        string home = worker.resolveCalendarHomeURL();
+        if (home == "") {
+            alogger.log("No calendar home was found at " + account->caldavURL() + ".\n");
+            return "ErrorCalendarNotFound";
+        }
+        alogger.log("Calendar home: " + home + "\n");
+        return "";
+    } catch (SyncException & ex) {
+        alogger.log(ex.key + ": " + ex.debuginfo + "\n");
+        if (ex.key == curl_easy_strerror(CURLE_PEER_FAILED_VERIFICATION)) {
+            return "ErrorCalendarCertificate";
+        }
+        if (ex.key.find("Code: 401") != string::npos || ex.key.find("Code: 403") != string::npos) {
+            return "ErrorAuthentication";
+        }
+        if (ex.key.find("Code: 404") != string::npos || ex.key.find("Code: 405") != string::npos ||
+            ex.key.find("Code: 406") != string::npos) {
+            return "ErrorCalendarNotFound";
+        }
+        return "ErrorConnection";
+    }
+}
+
 int runTestAuth(shared_ptr<Account> account, string & errorService) {
     AutoreleasePool pool;
 
@@ -477,6 +508,7 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
     json certificates = json::array();
     string containerFolderPath = account->containerFolder();
     string mainPrefix = "";
+    string calendarError = "";
     
     
     // imap
@@ -534,6 +566,17 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
     if (err != ErrorNone) {
         alogger.log("\n\nRequired folder not found. Ensure your account has an `Inbox` folder, or if this is a Gmail account, verify that `All Mail` is enabled for IMAP in your Gmail settings.\n");
         goto done;
+    }
+
+    // calendar, before SMTP: checking SMTP sends the user a test email, so a calendar problem
+    // must stop the test before it does, or every retry sends one more.
+    if (account->caldavURL() != "") {
+        alogger.log("\n\n----------CALDAV----------\n");
+        errorService = "caldav";
+        calendarError = _testCalendarServer(account);
+        if (calendarError != "") {
+            goto done;
+        }
     }
 
     if (account->sendsViaGraph()) {
@@ -606,7 +649,7 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
         }
         goto done;
     }
-    
+
 done:
     json resp = {
         {"error", nullptr},
@@ -614,10 +657,14 @@ done:
         {"log", alogger.accumulated},
         {"account", nullptr}
     };
-    if (err == ErrorNone) {
+    if (err == ErrorNone && calendarError == "") {
         resp["account"] = account->toJSON();
         cout << resp.dump();
         return 0;
+    } else if (calendarError != "") {
+        resp["error"] = calendarError;
+        cout << resp.dump();
+        return 1;
     } else {
         resp["error"] = ErrorCodeToTypeMap.count(err) ? ErrorCodeToTypeMap[err] : "Unknown";
         if (tlsAdvice != "") {

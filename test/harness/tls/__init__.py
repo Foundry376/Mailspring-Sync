@@ -52,3 +52,16 @@ def local_tls() -> LocalTLS:
     context.load_cert_chain(out / "chain.pem", out / "leaf.key")
     env = {"HARNESS_CA_PEM": str(out / "root.crt"), "HARNESS_CA_DER": str(out / "root.der")}
     return LocalTLS(context, {**env, **_build_preload(out)})
+
+
+@functools.lru_cache(maxsize=None)
+def untrusted_server_context() -> ssl.SSLContext:
+    """A self-signed certificate for 127.0.0.1, which no CA the engine trusts has signed: a NAS
+    or a home server with the certificate it came with."""
+    out = Path(_directory().name) / "untrusted"
+    out.mkdir(exist_ok=True)
+    _run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+          "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", out / "key.pem", "-out", out / "cert.pem"])
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(out / "cert.pem", out / "key.pem")
+    return context

@@ -1,0 +1,19 @@
+name: caldav-connect-check-login-refused
+description: >
+  A mistyped calendar password fails "Connect Account" with an authentication error for the
+  calendar server, instead of saving and then showing no calendar.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: radicale, calendar_dav: {password: calendar-pass, entered_password: mistyped}}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: ErrorAuthentication
+    error_service: caldav
+    # Stopped before SMTP, whose check sends the user a test email on every try.
+    log_absent: ["----------SMTP----------"]
+    log: ["Invalid Response Code: 401"]
+  running: true

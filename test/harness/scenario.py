@@ -250,7 +250,7 @@ class ScenarioRun:
                 self.server.duplicate(d["mailbox"], parse_uids(d["uids"]), name)
         for kind, key in (("calendar", "calendars"), ("address_book", "address_books")):
             for slug, collection in (self.sc.get(key) or {}).items():
-                self._dav().store.add(kind, slug, collection or {})
+                self._dav(kind).store.add(kind, slug, collection or {})
         for step in self.sc.get("setup") or []:
             self.run_step(step, allow_client=False)
         kw = self.server.account_kwargs()
@@ -280,6 +280,8 @@ class ScenarioRun:
         if self.work.exists():
             if getattr(self.server, "dav", None):
                 (self.work / "dav.log").write_text(self.server.dav.transcript())
+            if getattr(self.server, "calendar_dav", None):
+                (self.work / "calendar-dav.log").write_text(self.server.calendar_dav.transcript())
             (self.work / "report.txt").write_text("\n".join(self.report) + "\n")
         if not self.keep and not self.failures and not self.xfails and self.work.exists():
             shutil.rmtree(self.work, ignore_errors=True)
@@ -331,20 +333,24 @@ class ScenarioRun:
     def _dav_problems(self) -> list:
         """Checked after every scenario with a DAV server, like the invariants: the engine never
         makes a DAV request in cleartext, where its Authorization header would be readable, and
-        names itself in every one (a missing User-Agent gets IPs banned by some hosts)."""
-        dav = getattr(self.server, "dav", None)
-        if dav is None:
-            return []
-        cleartext = [r for r in dav.requests if r.scheme == "http"]
-        problems = [f"{len(cleartext)} cleartext DAV requests, {sum(r.authorized for r in cleartext)} with the "
-                    f"password: {[str(r) for r in cleartext]}"] if cleartext else []
-        unnamed = [r for r in dav.requests if r.user_agent != "Mailspring"]
-        if unnamed:
-            problems.append(f"{len(unnamed)} DAV requests without the Mailspring User-Agent, first "
-                            f"{unnamed[0]} with {unnamed[0].user_agent!r}")
-        if self.failures and dav.tls_failures:
-            problems.append(f"TLS handshakes failed ({dav.tls_failures[0]}): the engine does not trust the test CA. "
-                            "macOS ignores harness/tls's preload for a binary signed with the hardened runtime.")
+        names itself in every one (a missing User-Agent gets IPs banned by some hosts), and never sends
+        the mail password to a calendar server that has a login of its own."""
+        problems = []
+        for dav in filter(None, [getattr(self.server, "dav", None), getattr(self.server, "calendar_dav", None)]):
+            cleartext = [r for r in dav.requests if r.scheme == "http"]
+            if cleartext:
+                problems.append(f"{len(cleartext)} cleartext DAV requests, {sum(r.authorized for r in cleartext)} with the "
+                                f"password: {[str(r) for r in cleartext]}")
+            unnamed = [r for r in dav.requests if r.user_agent != "Mailspring"]
+            if unnamed:
+                problems.append(f"{len(unnamed)} DAV requests without the Mailspring User-Agent, first "
+                                f"{unnamed[0]} with {unnamed[0].user_agent!r}")
+            if self.failures and dav.tls_failures:
+                problems.append(f"TLS handshakes failed ({dav.tls_failures[0]}): the engine does not trust the test CA. "
+                                "macOS ignores harness/tls's preload for a binary signed with the hardened runtime.")
+        calendar_dav = getattr(self.server, "calendar_dav", None)
+        if calendar_dav and self.server.password in calendar_dav.passwords_sent():
+            problems.append("the mail password was sent to the calendar server, which has a login of its own")
         return problems
 
     def run_step(self, step, allow_client: bool = True):
@@ -447,6 +453,13 @@ class ScenarioRun:
         for step in arg.get("before") or []:
             self.run_step(step, allow_client=False)
         account = self.ms.account
+        # `settings:` changes the account's settings, as "Update Settings..." in the app does;
+        # a null removes one.
+        for key, value in (arg.get("settings") or {}).items():
+            if value is None:
+                account["settings"].pop(key, None)
+            else:
+                account["settings"][key] = value
         # Without `binary:` the restart lands on the build under test, whatever the scenario
         # started on. Relative paths resolve against test/, like the top-level `binary:`.
         binary = self._binary_path(arg["binary"]) if arg.get("binary") else self.binary
@@ -632,7 +645,11 @@ class ScenarioRun:
         else:
             raise ScenarioFailure(f"unknown server op {op!r}")
 
-    def _dav(self):
+    def _dav(self, kind: str = ""):
+        """The DAV server holding `kind` ("calendar" or "address_book"): calendars are on
+        `calendar_dav` when the server entry has one."""
+        if kind == "calendar" and getattr(self.server, "calendar_dav", None):
+            return self.server.calendar_dav
         dav = getattr(self.server, "dav", None)
         if dav is None:
             raise ScenarioFailure("this scenario needs a DAV server: add `dav: radicale` to the server entry")
@@ -641,6 +658,9 @@ class ScenarioRun:
     def _dav_op(self, op: str, arg: dict):
         """What another client, or the server's administrator, does to a calendar or address book."""
         store = self._dav().store
+        calendar_dav = getattr(self.server, "calendar_dav", None)
+        if calendar_dav and arg.get("collection") in calendar_dav.store.collections:
+            store = calendar_dav.store
         with store.lock:
             if op == "put":   # {collection, resource, data: text, or the arguments of event_ics / vcard}
                 collection = store.collections[arg["collection"]]
@@ -1425,18 +1445,19 @@ class ScenarioRun:
         Event rows, with the server's etag, and nothing else is stored. `missing: [hrefs]` names
         resources the engine rightly leaves out, such as those outside its sync window."""
         with self.ms.db() as c:
-            return dbmod.compare_dav(self._dav().truth("calendar"), dbmod.dav_events(c), arg.get("missing") or [])
+            return dbmod.compare_dav(self._dav("calendar").truth("calendar"), dbmod.dav_events(c), arg.get("missing") or [])
 
     def expect_contacts_match_server(self, arg: dict) -> list:
         """As calendars_match_server, for the cards of the address book the engine syncs."""
         with self.ms.db() as c:
-            return dbmod.compare_dav(self._dav().truth("address_book"), dbmod.dav_contacts(c), arg.get("missing") or [])
+            return dbmod.compare_dav(self._dav("address_book").truth("address_book"), dbmod.dav_contacts(c), arg.get("missing") or [])
 
     def expect_dav(self, arg: dict) -> list:
         """What the DAV server was asked and holds. `requests: {regex: n or {min, max}}` https
         requests by `METHOD [report] path`;
-        `holds: {collection: {resource: {has: [lines], lacks: [text]} or null}}`."""
-        dav = self._dav()
+        `holds: {collection: {resource: {has: [lines], lacks: [text]} or null}}`;
+        `server: calendar` checks the server holding the calendars, when it is a separate one."""
+        dav = self._dav(arg.get("server", ""))
         out = []
         for pattern, want in (arg.get("requests") or {}).items():
             got = len([r for r in dav.requests if r.scheme == "https" and re.search(pattern, str(r))])

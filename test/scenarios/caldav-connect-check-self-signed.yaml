@@ -1,0 +1,19 @@
+name: caldav-connect-check-self-signed
+description: >
+  A calendar server with a self-signed certificate, as a NAS comes with, fails "Connect Account"
+  with a certificate error for the calendar server. The engine never trusts it, so saving it
+  would only mean a calendar that never syncs.
+source: https://github.com/Foundry376/Mailspring/issues/3174 (Synology Calendar on a NAS)
+servers:
+  - {fake: dovecot, smtp: true, dav: radicale, calendar_dav: {password: calendar-pass, self_signed: true}}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: ErrorCalendarCertificate
+    error_service: caldav
+    # Stopped before SMTP, whose check sends the user a test email on every try.
+    log_absent: ["----------SMTP----------"]
+  running: true

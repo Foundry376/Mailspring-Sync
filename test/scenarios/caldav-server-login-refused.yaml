@@ -1,0 +1,30 @@
+name: caldav-server-login-refused
+description: >
+  A mistyped calendar password is refused (401). That says nothing about which server holds the
+  calendars, so nothing is removed; with the right password again, sync resumes.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale, calendar_dav: {password: calendar-pass}}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+steps:
+  - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
+  - restart: {settings: {caldav_password: mistyped}}
+  - wait: {log: "Stopping sync - unable to authenticate", timeout: 60}
+  - assert:
+      calendars: {Work: {}}
+      event_count: 1
+  - server.dav_put: {collection: work, resource: review.ics, data: {uid: uid-review, summary: Review, start: 20261021T090000Z, end: 20261021T100000Z}}
+  - restart: {settings: {caldav_password: calendar-pass}}
+  - wait: {expect: {calendars_match_server: {}, event_count: 2}, timeout: 60}
+expect:
+  calendars: {Work: {}}
+  calendars_match_server: {}
+  running: true
