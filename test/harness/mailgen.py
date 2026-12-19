@@ -35,12 +35,15 @@ def message(
     subject: Optional[str] = None,
     date: Optional[datetime] = None,
     body: Optional[str] = None,
+    footer: Optional[str] = None,
     in_reply_to: Optional[str] = None,
     references: Iterable[str] = (),
     html: bool = False,
     attachment: Optional[tuple] = None,   # (filename, bytes)
     attachment_name_param: Optional[str] = None,
     attachment_filename_param: Optional[str] = None,
+    attached_message: Optional[str] = None,
+    inline_image: Optional[tuple] = None,  # (content_id, filename, bytes): shown by the HTML body as cid:
     calendar: bool = False,
     extra_headers: Optional[dict] = None,
     message_id: Optional[str] = None,
@@ -79,7 +82,9 @@ def message(
     def hdr_block(hs):
         return "".join(f"{k}: {v}\r\n" for k, v in hs)
 
-    if not html and not attachment and not calendar:
+    if inline_image:
+        html = True
+    if not html and not attachment and not calendar and not attached_message and footer is None:
         headers.append(("Content-Type", 'text/plain; charset="utf-8"'))
         headers.append(("Content-Transfer-Encoding", transfer_encoding))
         if transfer_encoding == "quoted-printable":
@@ -93,14 +98,32 @@ def message(
     parts = []
     if html:
         inner = f"=_alt_{hashlib.md5(mid.encode()).hexdigest()[12:20]}"
+        image_tag = f'<img src="cid:{inline_image[0]}">' if inline_image else ""
         alt = (
             f"--{inner}\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{body}\r\n"
             f"--{inner}\r\nContent-Type: text/html; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\n"
-            f"<html><body><p>{body.strip()}</p></body></html>\r\n--{inner}--\r\n"
+            f"<html><body><p>{body.strip()}</p>{image_tag}</body></html>\r\n--{inner}--\r\n"
         )
         parts.append(f"Content-Type: multipart/alternative; boundary=\"{inner}\"\r\n\r\n{alt}")
+    if inline_image:
+        cid, image_name, image_data = inline_image[:3]
+        include_disposition = inline_image[3] if len(inline_image) > 3 else True
+        if isinstance(image_data, str):
+            image_data = image_data.encode()
+        related = f"=_rel_{hashlib.md5(mid.encode()).hexdigest()[:12]}"
+        image_b64 = base64.encodebytes(image_data).decode().replace("\n", "\r\n")
+        disposition_hdr = f"Content-Disposition: inline; filename=\"{image_name}\"\r\n" if include_disposition else ""
+        related_body = (
+            f"--{related}\r\n{parts[0]}\r\n--{related}\r\n"
+            f"Content-Type: image/png; name=\"{image_name}\"\r\nContent-Transfer-Encoding: base64\r\n"
+            f"Content-ID: <{cid}>\r\n{disposition_hdr}\r\n{image_b64}\r\n"
+            f"--{related}--\r\n"
+        )
+        parts[0] = f"Content-Type: multipart/related; boundary=\"{related}\"\r\n\r\n{related_body}"
     else:
         parts.append(f"Content-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{body}\r\n")
+    if footer is not None:
+        parts.append(f'Content-Type: text/plain; charset="utf-8"\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{footer}\r\n')
     if calendar:
         ics = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//harness//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n"
                f"UID:{mid.strip('<>')}\r\nDTSTAMP:20260105T090000Z\r\nDTSTART:20260106T150000Z\r\nDTEND:20260106T160000Z\r\n"
@@ -136,6 +159,11 @@ def message(
             f"Content-Transfer-Encoding: base64\r\n"
             f"Content-Disposition: {cd}\r\n\r\n{b64}"
         )
+    if attached_message:
+        nested = attached_message.replace("\r\n", "\n").replace("\n", "\r\n")
+        parts.append('Content-Type: message/rfc822; name="forwarded.eml"\r\n'
+                     'Content-Disposition: attachment; filename="forwarded.eml"\r\n'
+                     'Content-Transfer-Encoding: 7bit\r\n\r\n' + nested + '\r\n')
     headers.append(("Content-Type", f'multipart/mixed; boundary="{boundary}"'))
     out = hdr_block(headers) + "\r\n"
     for p in parts:

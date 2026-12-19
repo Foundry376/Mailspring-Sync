@@ -18,10 +18,20 @@ DataStreamDecoder::~DataStreamDecoder()
 {
     MC_SAFE_RELEASE(mRemainingData);
     MC_SAFE_RELEASE(mFilename);
-    if (mFile != NULL) {
-        fclose(mFile);
-        mFile = NULL;
+    closeFile();
+}
+
+ErrorCode DataStreamDecoder::closeFile()
+{
+    if (mFile == NULL) {
+        return ErrorNone;
     }
+    FILE * file = mFile;
+    mFile = NULL;
+    if (fclose(file) != 0) {
+        return ErrorFile;
+    }
+    return ErrorNone;
 }
 
 void DataStreamDecoder::setEncoding(Encoding encoding)
@@ -60,47 +70,45 @@ ErrorCode DataStreamDecoder::appendData(Data * data)
 
 ErrorCode DataStreamDecoder::flushData()
 {
-    if (mRemainingData == NULL || mRemainingData->length() == 0) {
+    if (mRemainingData != NULL && mRemainingData->length() != 0) {
+        Data * unused = NULL;
+        Data * decodedData = MCDecodeData(mRemainingData, mEncoding, false, &unused);
+
+        ErrorCode errorCode = appendDecodedData(decodedData);
+        if (errorCode != ErrorNone) {
+            return errorCode;
+        }
+    }
+
+    MC_SAFE_RELEASE(mRemainingData);
+    ErrorCode errorCode = openFile();
+    return errorCode == ErrorNone ? closeFile() : errorCode;
+}
+
+ErrorCode DataStreamDecoder::openFile()
+{
+    if (mFile != NULL) {
         return ErrorNone;
     }
-
-    Data * unused = NULL;
-    Data * decodedData = MCDecodeData(mRemainingData, mEncoding, false, &unused);
-
-    ErrorCode errorCode = appendDecodedData(decodedData);
-
-    if (errorCode == ErrorNone) {
-        if (mFile != NULL) {
-            if (fclose(mFile) != 0) {
-                return ErrorFile;
-            }
-        }
-
-        MC_SAFE_RELEASE(mRemainingData);
+    if (mFilename == NULL) {
+        return ErrorFile;
     }
-
-    return errorCode;
+#ifdef _MSC_VER
+    _wfopen_s(&mFile, reinterpret_cast<const wchar_t *>(mFilename->unicodeCharacters()), L"wb");
+#else
+    mFile = fopen(mFilename->fileSystemRepresentation(), "wb");
+#endif
+    return mFile != NULL ? ErrorNone : ErrorFile;
 }
 
 ErrorCode DataStreamDecoder::appendDecodedData(Data * decodedData)
 {
-    if (mFilename == NULL) {
-        return ErrorFile;
-    }
-
     if (decodedData->length() == 0) {
         return ErrorNone;
     }
-
-    if (mFile == NULL) {
-#ifdef _MSC_VER
-		fopen_s(&mFile, mFilename->fileSystemRepresentation(), "wb");
-#else
-		mFile = fopen(mFilename->fileSystemRepresentation(), "wb");
-#endif
-        if (mFile == NULL) {
-            return ErrorFile;
-        }
+    ErrorCode errorCode = openFile();
+    if (errorCode != ErrorNone) {
+        return errorCode;
     }
 
     size_t result = fwrite(decodedData->bytes(), decodedData->length(), 1, mFile);

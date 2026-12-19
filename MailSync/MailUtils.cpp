@@ -21,12 +21,20 @@
 #include "Query.hpp"
 #include "strlib.h"
 
+#include <atomic>
+#include <cstdio>
 #include <random>
 
 #if defined(_MSC_VER)
 #include <direct.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <codecvt>
 #include <locale>
+#else
+#include <unistd.h>
 #endif
 
 using namespace std;
@@ -555,6 +563,38 @@ string MailUtils::pathForFile(string root, File * file, bool create) {
         }
     }
     return levels.back() + FS_PATH_SEP + file->filenameOnDisk();
+}
+
+AttachmentCacheReadLock::AttachmentCacheReadLock() try :
+    database(MailUtils::getEnvUTF8("CONFIG_DIR_PATH") + FS_PATH_SEP + "attachment-cache-lock.sqlite",
+             SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE, 30000) {
+    database.exec("BEGIN");
+    SQLite::Statement read(database, "SELECT count(*) FROM sqlite_master");
+    read.executeStep();
+} catch (const SQLite::Exception & ex) {
+    throw SyncException("attachment-cache-busy", ex.what(), true);
+}
+
+string MailUtils::partialPathForFile(const string & finalPath) {
+    static std::atomic<unsigned long long> nextPartial { 0 };
+    size_t separator = finalPath.find_last_of(FS_PATH_SEP);
+    string directory = separator == string::npos ? "" : finalPath.substr(0, separator + 1);
+#ifdef _MSC_VER
+    auto processId = GetCurrentProcessId();
+#else
+    auto processId = getpid();
+#endif
+    return directory + ".partial-" + std::to_string(processId) + "-" + std::to_string(nextPartial++);
+}
+
+bool MailUtils::publishFileAtomically(const string & partialPath, const string & finalPath) {
+#ifdef _MSC_VER
+    wstring_convert<codecvt_utf8<wchar_t>, wchar_t> convert;
+    return MoveFileExW(convert.from_bytes(partialPath).c_str(), convert.from_bytes(finalPath).c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return std::rename(partialPath.c_str(), finalPath.c_str()) == 0;
+#endif
 }
 
 shared_ptr<Label> MailUtils::labelForXGMLabelName(string mlname, vector<shared_ptr<Label>> allLabels) {

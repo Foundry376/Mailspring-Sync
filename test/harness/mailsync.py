@@ -186,8 +186,10 @@ class MailsyncProcess:
         verbose: bool = True,
         identity: Optional[dict] = None,
         env: Optional[dict] = None,
+        manual_attachment_downloads: bool = False,
     ):
         self.account = account
+        self.manual_attachment_downloads = manual_attachment_downloads
         self.work_dir = Path(work_dir)
         self.config_dir = self.work_dir / "config"
         self.config_dir.mkdir(parents=True, exist_ok=True)
@@ -216,6 +218,8 @@ class MailsyncProcess:
         # Release builds refuse to start unless argv[0] contains "mailspring" (main.cpp,
         # the executable-path check). A symlink inside the work dir satisfies it regardless
         # of where the real binary lives.
+        if os.name == "nt":
+            return binary
         link_dir = self.work_dir / "mailspring-bin"
         link_dir.mkdir(parents=True, exist_ok=True)
         link = link_dir / "mailsync"
@@ -265,6 +269,8 @@ class MailsyncProcess:
         args = [str(self.binary), "--mode", "sync"]
         if self.verbose:
             args.append("--verbose")
+        if self.manual_attachment_downloads:
+            args.append("--manual-attachment-downloads")
         args += ["--identity", self._identity_arg(), "--account", json.dumps(self.account)]
         self._t0 = time.monotonic()
         self.proc = subprocess.Popen(
@@ -354,6 +360,21 @@ class MailsyncProcess:
 
     def need_bodies(self, message_ids: Iterable[str]):
         self.send({"type": "need-bodies", "ids": list(message_ids)})
+
+    def attachment_fetch(self, request_id: str, file_id: str):
+        self.send({"type": "attachment-fetch", "requestId": request_id, "fileId": file_id})
+
+    def attachment_result(self, request_id: str) -> Optional[dict]:
+        """The latest ProcessAttachmentResult for a request id, or None while none has arrived."""
+        latest = None
+        with self._lock:
+            for delta in self.state.deltas:
+                if delta.model_class != "ProcessAttachmentResult":
+                    continue
+                for model in delta.models:
+                    if model.get("id") == request_id:
+                        latest = model
+        return latest
 
     # -- observation ----------------------------------------------------------------------
 
