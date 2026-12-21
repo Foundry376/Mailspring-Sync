@@ -445,6 +445,9 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-separate-login | a calendar server with its own username and password: discovery, sync, create and delete use it; contacts keep the mail login | fake +dav ×2 |
 | caldav-separate-password | a calendar password without a username goes with the mail username | fake +dav ×2 |
 | caldav-server-changed | clearing the calendar settings moves the calendars to the server discovery names; the old server's calendars and events go, contacts stay | fake +dav ×2 |
+| caldav-login-changed | a new calendar username on the same server removes the first account's calendars and events | fake +dav ×2 |
+| caldav-discovery-finds-nothing | discovery that finds no calendar server, with the settings unchanged, removes nothing | fake +dav |
+| caldav-settings-not-remembered | an account synced before calendar settings were remembered keeps its calendars | fake +dav |
 | caldav-connect-check (+ -login-refused, -self-signed, -not-found) | `--mode test` checks a calendar server entered in the settings, before SMTP sends its test email: passes, or fails for the calendar (SMTP not tried) with `ErrorAuthentication`, `ErrorCalendarCertificate` or `ErrorCalendarNotFound` | fake +smtp +dav (×2) |
 | caldav-server-login-refused | a mistyped calendar password (401) removes nothing; the right one resumes sync | fake +dav ×2 |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |

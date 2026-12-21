@@ -36,6 +36,7 @@ import yaml
 from datetime import datetime, timedelta
 
 from fakedav import event_ics, vcard
+from fakedav.personalities import get_personality
 
 from . import db as dbmod
 from . import invariants
@@ -657,6 +658,9 @@ class ScenarioRun:
 
     def _dav_op(self, op: str, arg: dict):
         """What another client, or the server's administrator, does to a calendar or address book."""
+        if op == "personality":   # {name, kind}: from now on the server answers as that personality
+            self._dav(arg.get("kind", "")).personality = get_personality(arg["name"])
+            return
         store = self._dav().store
         calendar_dav = getattr(self.server, "calendar_dav", None)
         if calendar_dav and arg.get("collection") in calendar_dav.store.collections:
