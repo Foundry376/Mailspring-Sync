@@ -1,10 +1,12 @@
 name: caldav-server-login-refused
 description: >
   A mistyped calendar password is refused (401). That says nothing about which server holds the
-  calendars, so nothing is removed; with the right password again, sync resumes.
+  calendars, so nothing is removed, and only calendar sync stops: contacts use the mail login and
+  go on syncing, and the refused login isn't tried again. With the right password, sync resumes.
 source: https://github.com/Foundry376/Mailspring/issues/3174
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+  CALENDAR_SYNC_INTERVAL: 2     # contacts every 10s
 servers:
   - {fake: dovecot, dav: radicale, calendar_dav: {password: calendar-pass}}
 mailboxes:
@@ -14,13 +16,22 @@ calendars:
     name: Work
     events:
       planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
 steps:
-  - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
   - restart: {settings: {caldav_password: mistyped}}
-  - wait: {log: "Stopping sync - unable to authenticate", timeout: 60}
+  - wait: {log: "Stopping calendar sync - the calendar server refused its login", timeout: 60}
+  - server.dav_put: {collection: people, resource: sam.vcf, data: {uid: uid-sam, name: Sam, email: sam@example.net}}
+  - wait: {expect: {contacts_match_server: {}}, timeout: 30}
   - assert:
       calendars: {Work: {}}
       event_count: 1
+      log_absent: ["Stopping sync - unable to authenticate"]
+      log_count: {"Stopping calendar sync": 1}
   - server.dav_put: {collection: work, resource: review.ics, data: {uid: uid-review, summary: Review, start: 20261021T090000Z, end: 20261021T100000Z}}
   - restart: {settings: {caldav_password: calendar-pass}}
   - wait: {expect: {calendars_match_server: {}, event_count: 2}, timeout: 60}

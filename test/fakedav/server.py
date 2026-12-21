@@ -86,9 +86,13 @@ class FakeDavServer:
         self.store = DavStore()
         self.requests: list = []
         self.tls_failures: list = []    # why each failed handshake did, e.g. the engine not trusting the CA
-        self._authorization = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+        self.set_password(password)
         self._tls_context = tls_context
         self._servers: list = []
+
+    def set_password(self, password: str):
+        """From now on only this password is accepted, as after it is changed on the server."""
+        self._authorization = "Basic " + base64.b64encode(f"{self.username}:{password}".encode()).decode()
 
     # -- paths
 

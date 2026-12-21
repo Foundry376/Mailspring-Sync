@@ -373,6 +373,12 @@ void runContactsWorkers() {
     }
 }
 
+static bool isAuthenticationFailure(const SyncException & ex) {
+    return ex.key.find("Code: 403") != string::npos ||
+           ex.key.find("Code: 401") != string::npos ||
+           ex.debuginfo.find("invalid_grant") != string::npos;
+}
+
 void runCalContactsSyncWorker() {
     // wait a few seconds before launching calendar / contact sync. This gives
     // mailsync a minute to kick off and avoids database locking caused by many
@@ -386,13 +392,16 @@ void runCalContactsSyncWorker() {
 
     // An unchanged calendar costs one PROPFIND (runCalendars() compares ctags first); every Gmail
     // contact pass spends People API quota. Servers without ctag re-list every calendar per pass.
-    const auto calendarInterval = std::chrono::minutes(15);
-    const auto contactInterval = std::chrono::minutes(75);
+    // CALENDAR_SYNC_INTERVAL (seconds) lets the test harness see later passes.
+    const long intervalOverride = atol(MailUtils::getEnvUTF8("CALENDAR_SYNC_INTERVAL").c_str());
+    const auto calendarInterval = std::chrono::seconds(intervalOverride > 0 ? intervalOverride : 15 * 60);
+    const auto contactInterval = calendarInterval * 5;
 
     // Due by elapsed time, since a pass can end in one of the long sleeps below. A failed
     // contact pass counts as run, so a failing server is retried on the contact cadence.
     bool contactsEverSynced = false;
     auto lastContactSync = std::chrono::steady_clock::now();
+    bool calendarLoginRefused = false;
 
     for (unsigned long pass = 1; ; pass++) {
         const auto now = std::chrono::steady_clock::now();
@@ -406,8 +415,20 @@ void runCalContactsSyncWorker() {
             }
             if (microsoftCalendarWorker) {
                 microsoftCalendarWorker->run();
-            } else {
-                davWorker->runCalendars();
+            } else if (!calendarLoginRefused) {
+                try {
+                    davWorker->runCalendars();
+                } catch (SyncException & ex) {
+                    // Contacts use neither a calendar server nor a password the user entered, so they keep
+                    // syncing when that server refuses the login.
+                    auto account = davWorker->account;
+                    if (!isAuthenticationFailure(ex) || (account->caldavURL() == "" && account->caldavPassword() == "")) {
+                        throw;
+                    }
+                    exceptions::logCurrentExceptionWithStackTrace();
+                    spdlog::get("logger")->info("Stopping calendar sync - the calendar server refused its login.");
+                    calendarLoginRefused = true;
+                }
             }
         } catch (SyncException & ex) {
             exceptions::logCurrentExceptionWithStackTrace();
@@ -423,9 +444,7 @@ void runCalContactsSyncWorker() {
                 spdlog::get("logger")->info("Suspending sync for 4 hours - Google app API request quota hit.");
                 std::this_thread::sleep_for(std::chrono::hours(4));
 
-            } else if (ex.key.find("Code: 403") != string::npos ||
-                       ex.key.find("Code: 401") != string::npos ||
-                       ex.debuginfo.find("invalid_grant") != string::npos) {
+            } else if (isAuthenticationFailure(ex)) {
                 spdlog::get("logger")->info("Stopping sync - unable to authenticate.");
                 return;
 

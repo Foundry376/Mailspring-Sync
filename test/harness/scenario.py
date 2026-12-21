@@ -661,6 +661,9 @@ class ScenarioRun:
         if op == "personality":   # {name, kind}: from now on the server answers as that personality
             self._dav(arg.get("kind", "")).personality = get_personality(arg["name"])
             return
+        if op == "password":      # {password, kind}: the password is changed on the server
+            self._dav(arg.get("kind", "")).set_password(arg["password"])
+            return
         store = self._dav().store
         calendar_dav = getattr(self.server, "calendar_dav", None)
         if calendar_dav and arg.get("collection") in calendar_dav.store.collections:

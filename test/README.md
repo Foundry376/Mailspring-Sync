@@ -126,8 +126,10 @@ upgrades the schema.
 
 A top-level `env: {NAME: value}` is added to the engine's environment on every launch, for
 the knobs the engine reads from it: `ORPHAN_SWEEP_MAX_WAIT` (seconds; default one day) is how
-long the orphan sweep waits for a folder that has not been fully scanned, and `CALENDAR_SYNC_NOW`
-(seconds since the epoch) pins the calendar sync window's "now", so fixture events keep fixed dates.
+long the orphan sweep waits for a folder that has not been fully scanned, `CALENDAR_SYNC_NOW`
+(seconds since the epoch) pins the calendar sync window's "now", so fixture events keep fixed dates,
+and `CALENDAR_SYNC_INTERVAL` (seconds; default 15 minutes) is the time between calendar passes,
+with contacts every fifth.
 
 Expectations: `db_matches_server` (placements: every (folder, UID) on the server is a
 message locally with the same Message-ID and tracked flags, and nothing local is missing on
@@ -449,7 +451,8 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-discovery-finds-nothing | discovery that finds no calendar server, with the settings unchanged, removes nothing | fake +dav |
 | caldav-settings-not-remembered | an account synced before calendar settings were remembered keeps its calendars | fake +dav |
 | caldav-connect-check (+ -login-refused, -self-signed, -not-found) | `--mode test` checks a calendar server entered in the settings, before SMTP sends its test email: passes, or fails for the calendar (SMTP not tried) with `ErrorAuthentication`, `ErrorCalendarCertificate` or `ErrorCalendarNotFound` | fake +smtp +dav (×2) |
-| caldav-server-login-refused | a mistyped calendar password (401) removes nothing; the right one resumes sync | fake +dav ×2 |
+| caldav-server-login-refused | a mistyped calendar password (401) removes nothing and stops only calendar sync, without trying it again; contacts go on; the right one resumes sync | fake +dav ×2 |
+| caldav-discovered-login-refused | the mail host's DAV server refuses the mail login: calendar and contact sync both stop, and nothing is removed | fake +dav |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |

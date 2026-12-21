@@ -1,0 +1,35 @@
+name: caldav-discovered-login-refused
+description: >
+  The DAV server on the mail host stops accepting the mail login. Contacts are on that server with
+  that login too, so calendar and contact sync both stop rather than retry a refused login, and
+  nothing is removed.
+source: https://github.com/Foundry376/Mailspring-Sync/pull/217
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+  CALENDAR_SYNC_INTERVAL: 2     # contacts every 10s
+servers:
+  - {fake: dovecot, dav: radicale}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
+  - restart: {before: [{server.dav_password: {password: changed-elsewhere}}]}
+  - wait: {log: "Stopping sync - unable to authenticate", timeout: 60}
+  # Long enough for a second contact pass, had sync gone on.
+  - wait: {seconds: 12}
+expect:
+  calendars: {Work: {}}
+  event_count: 1
+  log_absent: ["Stopping calendar sync"]
+  log_count: {"with contacts": 1}
+  running: true
