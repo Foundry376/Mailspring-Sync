@@ -23,6 +23,8 @@ address_books:
       pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
 steps:
   - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
+  # Run 1's last log lines reach the file before it stops, so the waits below count them.
+  - wait: {seconds: 2}
   - restart: {before: [{server.dav_password: {password: changed-elsewhere}}]}
   - wait: {log: "Stopping sync - unable to authenticate", timeout: 60}
   # Long enough for a second contact pass, had sync gone on.
@@ -31,5 +33,5 @@ expect:
   calendars: {Work: {}}
   event_count: 1
   log_absent: ["Stopping calendar sync"]
-  log_count: {"with contacts": 1}
+  log_count: {"with contacts": 2}   # one pass per run
   running: true

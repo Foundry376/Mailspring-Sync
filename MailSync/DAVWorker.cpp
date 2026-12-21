@@ -975,16 +975,14 @@ bool DAVWorker::forgetCalendarsOfAnotherServer() {
     if (previous == current) {
         return false;
     }
-    bool removedAny = false;
     auto calendars = store->findAll<Calendar>(Query().equal("accountId", account->id()));
     for (auto & calendar : calendars) {
         size_t removed = store->removeCalendarAndEvents(calendar.get());
         logger->info("Removed calendar '{}' and its {} events; the account's calendar settings changed",
                      calendar->name(), removed);
-        removedAny = true;
     }
     store->saveKeyValue(key, current);
-    return removedAny;
+    return !calendars.empty();
 }
 
 string DAVWorker::calendarURLForPath(const string & baseURL, const string & path) {

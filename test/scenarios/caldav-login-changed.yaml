@@ -1,8 +1,9 @@
 name: caldav-login-changed
 description: >
   The calendar username is changed to another account on the same server. The calendars held are
-  the first account's, and the new account's listing names none of them, so pruning can't remove
-  them: the changed setting does.
+  the first account's, so they and their events are removed before the new login is used; pruning
+  couldn't, since another account's listing names none of them. The fake knows only the first login,
+  so the new one is then refused.
 source: https://github.com/Foundry376/Mailspring-Sync/pull/217
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z

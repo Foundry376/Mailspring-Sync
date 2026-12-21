@@ -109,6 +109,7 @@ Steps:
 | `server.graph_events_delay: {seconds: n}` | answer each events listing n seconds late, with the events as they stood when it was asked, so a write lands mid-pass (`graph-calendar-event-create-during-pass`) |
 | `server.graph_contacts_page_delay: {seconds: n}` | answer each contact delta page after the first n seconds late, so a write lands mid-read (`graph-contacts-create-during-full-read`) |
 | `server.dav_put: {collection, resource, data}`, `server.dav_delete: {collection, resource}`, `server.dav_create_calendar: {collection, name, events, ...}`, `server.dav_delete_collection: {collection}`, `server.dav_expire_sync_tokens: {collection}` | what another client, or the server, does to a calendar or address book (`caldav-*`) |
+| `server.dav_personality: {name, kind}`, `server.dav_password: {password, kind}` | the DAV server answers as another personality, or accepts only a new password, from now on; `kind: calendar` picks a separate calendar server |
 | `force_scans: {}` | backdate `lastDeep`/`lastShallow` in the DB and wake (see Stopgaps) |
 | `db.sql: [statements]` | write the stopped engine's database (only under `restart: {before: [...]}`), to reproduce a stored state whose producing path is unknown; every derived layer must be written consistently |
 | `restart: {binary: path, before: [steps], settings: {key: value}}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen); `settings:` changes the account's settings as "Update Settings..." does, a null removing one |
@@ -290,7 +291,8 @@ that password in the account instead of the right one.
   `missing: [hrefs]` names what the engine rightly leaves out. `dav: {requests, holds}` checks
   what the server was asked and what the engine wrote to it. `events`, `calendars` and
   `contacts` check the rows' contents.
-- **Timing.** The first pass starts 15 s after launch and is the only one to sync contacts;
+- **Timing.** The first pass starts 15 s after launch and syncs contacts too; later passes come
+  every 15 minutes, or every `CALENDAR_SYNC_INTERVAL` seconds, with contacts on every fifth.
   `client.sync_calendar` runs a calendar pass at once. Neither signals its end: wait with
   `wait: {expect: {calendars_match_server: {}}}`. The two kinds of pass can overlap, so a
   scenario about what a later pass does waits for `Calendar sync pass 1, with contacts` first.
@@ -448,10 +450,11 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-separate-password | a calendar password without a username goes with the mail username | fake +dav ×2 |
 | caldav-server-changed | clearing the calendar settings moves the calendars to the server discovery names; the old server's calendars and events go, contacts stay | fake +dav ×2 |
 | caldav-login-changed | a new calendar username on the same server removes the first account's calendars and events | fake +dav ×2 |
-| caldav-discovery-finds-nothing | discovery that finds no calendar server, with the settings unchanged, removes nothing | fake +dav |
+| caldav-discovery-finds-nothing | discovery that finds no calendar server, or a DAV root that answers 404, removes nothing while the settings are unchanged | fake +dav |
+| caldav-write-after-settings-change | an event edited after the settings change, before the first pass: its worker removes the previous server's calendars and refuses the edit (`calendar-server-changed`) | fake +dav ×2 |
 | caldav-settings-not-remembered | an account synced before calendar settings were remembered keeps its calendars | fake +dav |
 | caldav-connect-check (+ -login-refused, -self-signed, -not-found) | `--mode test` checks a calendar server entered in the settings, before SMTP sends its test email: passes, or fails for the calendar (SMTP not tried) with `ErrorAuthentication`, `ErrorCalendarCertificate` or `ErrorCalendarNotFound` | fake +smtp +dav (×2) |
-| caldav-server-login-refused | a mistyped calendar password (401) removes nothing and stops only calendar sync, without trying it again; contacts go on; the right one resumes sync | fake +dav ×2 |
+| caldav-server-login-refused | a mistyped calendar password (401) removes nothing and stops only calendar sync, whose passes and refreshes don't try it again; contacts go on; the right one resumes sync | fake +dav ×2 |
 | caldav-discovered-login-refused | the mail host's DAV server refuses the mail login: calendar and contact sync both stop, and nothing is removed | fake +dav |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |

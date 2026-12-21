@@ -17,11 +17,13 @@ calendars:
       planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
 steps:
   - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
+  # Run 1's last log lines reach the file before it stops, so the waits below count them.
+  - wait: {seconds: 2}
   - restart:
       before:
         - db.sql: "DELETE FROM _State WHERE id LIKE 'caldav-settings-%'"
   # Discovery is logged after the settings are compared.
-  - wait: {log: "Performing CalDAV calendar home-set discovery", timeout: 60}
+  - wait: {log: "Performing CalDAV calendar home-set discovery", count: 2, timeout: 60}
   - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 30}
 expect:
   calendars: {Work: {}}

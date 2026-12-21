@@ -48,6 +48,8 @@ PERSONALITIES = {p.name: p for p in [
     # NEEDS-RECORDING: the mount, the hrefs and the 405s are measured; the rest is the baseline.
     replace(RADICALE, name="proxy-mount", well_known=None, web_ui="/appsuite/", mount="/servlet/dav",
             principal="/principals/users/{user}", calendar_home="/caldav/", address_book_home="/carddav/"),
+    # .well-known names a DAV root that answers 404, as after a server moves its DAV service.
+    replace(RADICALE, name="dav-moved", well_known="https://{host}/moved/"),
     # Someone on the network path drops TLS, leaving cleartext as the only answer.
     replace(RADICALE, name="tls-refused", refuse_tls=True),
     # iCloud, on a first contact sync: its address book comes first in the listing, its href without

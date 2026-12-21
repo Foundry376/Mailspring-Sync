@@ -35,8 +35,7 @@ from urllib.parse import unquote
 import yaml
 from datetime import datetime, timedelta
 
-from fakedav import event_ics, vcard
-from fakedav.personalities import get_personality
+from fakedav import event_ics, get_personality, vcard
 
 from . import db as dbmod
 from . import invariants
