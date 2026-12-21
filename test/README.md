@@ -350,6 +350,7 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | scenario | protects | servers |
 |---|---|---|
 | baseline-initial-sync | ingestion, flags, threads, attachments, no churn | all |
+| attachment-filenames-rfc2231 | attachment names in RFC 2231 parameters, raw UTF-8 and encoded words | fake |
 | condstore-initial-sync-large | #140 chunked walk on QRESYNC (2500 msgs) | fake, dovecot |
 | sparse-uid-space | #140 review: UIDNEXT 20001 with 1100 msgs; 4500 over a hole | fake, dovecot |
 | qresync-bulk-expunge-during-idle | #141 wide VANISHED during IDLE | fake, dovecot |

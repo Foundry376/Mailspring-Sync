@@ -124,6 +124,10 @@ S/MIME/PGP layers we don't build. Start the next review from those SHAs.
 - IMF: `72e4825`, `2669d21`, `e5db7e7`, `28bcbc4`, `b64741f`, `f08af1a`, `f54f5de`
 - MIME: `3f14913`, `e6ca7d9` (depth limit raised to 64), `022ecfd`, `0e40abc`,
   `b5d4b2c`, `28e2dc8`
+- RFC 2231: `9d92e31` + `8efd727`, with a local fix: upstream's
+  `mailmime_rfc2231_normalize_parameters` skips the first remaining parameter after it
+  decodes one. MCAttachment takes valid UTF-8 filenames as they are, so the decoded name
+  doesn't go through charset detection.
 - Streams: `9637b6c`, the WAIT_TIMEOUT checks from `0e45e28`, `acfe80a` (ported)
 
 ### Taken (mailcore2)
@@ -138,8 +142,6 @@ S/MIME/PGP layers we don't build. Start the next review from those SHAs.
   literal, and leaves the skipped UID to be deleted by the orphan sweep.
 - mailcore2 `03a19472` (IDLE teardown race): needs a cross-thread `disconnect()`,
   which the engine never does.
-- `9d92e31` + `8efd727` (RFC 2231 decoding): deferred; MCAttachment would run the
-  already-decoded UTF-8 filename through charset detection again.
 - `4baa384` (SMTP LOGIN/PLAIN without SASL): compiled only without `USE_SASL`; worth
   wiring into MCSMTPSession separately to drop the Cyrus plugin dependency.
 - PR #427 (FD_SETSIZE check, reverted in 3457ac5): Windows SOCKETs are handle
