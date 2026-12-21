@@ -2,7 +2,8 @@ name: caldav-server-login-refused
 description: >
   A mistyped calendar password is refused (401). That says nothing about which server holds the
   calendars, so nothing is removed, and only calendar sync stops: contacts use the mail login and
-  go on syncing, and the refused login isn't tried again. With the right password, sync resumes.
+  go on syncing, and no calendar pass or refresh tries the refused login again. With the right
+  password, sync resumes.
 source: https://github.com/Foundry376/Mailspring/issues/3174
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
@@ -25,6 +26,9 @@ steps:
   - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
   - restart: {settings: {caldav_password: mistyped}}
   - wait: {log: "Stopping calendar sync - the calendar server refused its login", timeout: 60}
+  # The app refreshes calendars when the calendar opens and after each write.
+  - client.sync_calendar
+  - wait: {log: "Skipping a calendar refresh - the calendar server refused its login", timeout: 10}
   - server.dav_put: {collection: people, resource: sam.vcf, data: {uid: uid-sam, name: Sam, email: sam@example.net}}
   - wait: {expect: {contacts_match_server: {}}, timeout: 30}
   - assert:

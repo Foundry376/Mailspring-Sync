@@ -373,6 +373,10 @@ void runContactsWorkers() {
     }
 }
 
+// Set when a calendar server the user entered refuses its login: no calendar pass or refresh sends
+// that login again this session.
+static atomic<bool> calendarLoginRefused { false };
+
 static bool isAuthenticationFailure(const SyncException & ex) {
     return ex.key.find("Code: 403") != string::npos ||
            ex.key.find("Code: 401") != string::npos ||
@@ -401,7 +405,6 @@ void runCalContactsSyncWorker() {
     // contact pass counts as run, so a failing server is retried on the contact cadence.
     bool contactsEverSynced = false;
     auto lastContactSync = std::chrono::steady_clock::now();
-    bool calendarLoginRefused = false;
 
     for (unsigned long pass = 1; ; pass++) {
         const auto now = std::chrono::steady_clock::now();
@@ -1166,6 +1169,8 @@ void runListenOnMainThread(shared_ptr<Account> account) {
                                 // rather than riding every manual calendar refresh.
                                 if (account->syncsCalendarsViaGraph()) {
                                     MicrosoftCalendarWorker(account).run();
+                                } else if (calendarLoginRefused) {
+                                    spdlog::get("logger")->info("Skipping a calendar refresh - the calendar server refused its login.");
                                 } else {
                                     DAVWorker(account).runCalendars();
                                 }
