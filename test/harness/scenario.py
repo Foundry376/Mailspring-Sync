@@ -827,17 +827,18 @@ class ScenarioRun:
         return found[-1] if found else None
 
     def _attachment_file(self, spec: dict) -> dict:
-        """A draft attachment given as {filename, bytes, localFilename?, contentType?, contentId?}:
+        """A draft attachment given as {filename, bytes, localFilename?, onDisk?, contentType?, contentId?}:
         write that many pseudo-random bytes in the file's directory under `localFilename` (the
-        name the client records for what it wrote), or `filename` without one, and return the
-        File JSON the client would send."""
+        name the client records for what it wrote), else `onDisk` (the name the engine must
+        derive, when it isn't `filename`), else `filename`, and return the File JSON the client
+        would send."""
         if "bytes" not in spec:
             return spec
         file_id = spec.get("id") or hashlib.sha1(spec["filename"].encode()).hexdigest()[:24]
         folder = self.ms.config_dir / "files" / file_id[0:2] / file_id[2:4] / file_id
         folder.mkdir(parents=True, exist_ok=True)
         data = random.Random(file_id).randbytes(int(spec["bytes"]))
-        (folder / spec.get("localFilename", spec["filename"])).write_bytes(data)
+        (folder / spec.get("localFilename", spec.get("onDisk", spec["filename"]))).write_bytes(data)
         out = {"id": file_id, "__cls": "File", "aid": self.ms.account["id"], "v": 0,
                "filename": spec["filename"], "size": len(data),
                "contentType": spec.get("contentType", "application/octet-stream")}
