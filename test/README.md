@@ -267,7 +267,7 @@ servers:
 env: {CALENDAR_SYNC_NOW: 1791936000}   # pins the sync window, so events keep fixed dates
 calendars:
   work:                                # its path segment: /test/work/
-    name: Work                         # also color, description, order, read_only, components
+    name: Work                         # also color, description, order, read_only, components, report_delay
     events:
       planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
 address_books:
@@ -295,8 +295,10 @@ that password in the account instead of the right one.
 - **Timing.** The first pass starts 15 s after launch and syncs contacts too; later passes come
   every 15 minutes, or every `CALENDAR_SYNC_INTERVAL` seconds, with contacts on every fifth.
   `client.sync_calendar` runs a calendar pass at once. Neither signals its end: wait with
-  `wait: {expect: {calendars_match_server: {}}}`. The two kinds of pass can overlap, so a
-  scenario about what a later pass does waits for `Calendar sync pass 1, with contacts` first.
+  `wait: {expect: {calendars_match_server: {}}}`. The two kinds of pass take turns, but either
+  can come first, so a scenario about what a later pass does waits for `Calendar sync pass 1,
+  with contacts` first. `report_delay: n` on a calendar or address book answers every REPORT on
+  it n seconds late, so a pass is still running when the other begins (`caldav-refresh-during-pass`).
 - **TLS.** The engine talks to DAV hosts over https only, so `harness/tls` makes a throwaway CA
   and preloads a small library, built with `cc`, that has the engine trust it. The engine's own
   certificate checks still run, and no system trust store changes. The same port also answers

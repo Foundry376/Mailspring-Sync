@@ -1,0 +1,25 @@
+name: caldav-refresh-during-pass
+description: >
+  A manual refresh (sync-calendar) runs on its own thread while the periodic pass may be running.
+  Overlapping, both would find a new calendar missing and insert it, and the second insert's
+  constraint error would stop calendar and contact sync for the session; the passes take turns
+  instead. Here the refresh starts at launch on a fresh account and is still reading the first
+  calendar's events when the periodic pass begins, so the second calendar is new to both.
+source: "Live check of Mailspring-Sync #217 (every calendar new again after the calendar server was re-entered)"
+servers:
+  - {fake: dovecot, dav: radicale}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work: {name: Work, report_delay: 25}
+  personal: {name: Personal}
+steps:
+  - client.sync_calendar: {}
+  - wait: {log: "Calendar 'Personal' unchanged|Stopping cal/contacts sync", timeout: 60}
+expect:
+  calendars:
+    Work: {path: /test/work/}
+    Personal: {path: /test/personal/}
+  calendars_match_server: {}
+  log_absent: ["Stopping cal/contacts sync", "UNIQUE constraint failed"]
+  running: true

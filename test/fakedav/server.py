@@ -47,6 +47,7 @@ class Response:
     status: int
     body: str = ""
     headers: dict = field(default_factory=dict)
+    delay: float = 0   # seconds the reply waits, outside the store lock, so other requests are answered meanwhile
 
 
 @dataclass
@@ -261,7 +262,9 @@ class FakeDavServer:
         else:
             return _error(403, "d:supported-report")
         multistatus.extend(self._resource(collection, name, requested) for name in names)
-        return _xml(multistatus)
+        response = _xml(multistatus)
+        response.delay = collection.report_delay
+        return response
 
     def _lists_itself(self, collection: Collection) -> bool:
         return self.personality.address_book_lists_itself and collection.kind == "address_book"
@@ -398,6 +401,7 @@ class _DavHandler(_Handler):
         dav.requests.append(RecordedRequest(time.time(), scheme, self.command, path, report.group(1) if report else "",
                                             "authorization" in headers, response.status, headers.get("user-agent", ""),
                                             headers.get("authorization", "")))
+        time.sleep(response.delay)
         self._reply(response)
 
     do_GET = do_PROPFIND = do_REPORT = do_PUT = do_DELETE = do_POST = _serve
