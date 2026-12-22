@@ -5,8 +5,10 @@ description: >
   `localFilename`. The engine must read the file under that name rather than re-deriving one
   with its own sanitizer, which differs for these names: it read "notes.txt " and "CON.txt",
   found nothing, and sent both as 0-byte attachments. Recipients get the name the user attached.
-  A File without `localFilename` is read under the engine's name as before, and a
-  `localFilename` that leaves the file's directory is ignored, so that draft fails as missing.
+  A File without `localFilename` is read under the engine's name, in which every path separator
+  is replaced: a backslash was not, so on Windows a sender's filename could leave the file's
+  directory. A `localFilename` that leaves the file's directory is ignored, so that draft fails
+  as missing.
 source: File::filenameOnDisk; TaskProcessor::performRemoteSendDraft; client File.safeDisplayName
 servers:
   - {fake: dovecot, smtp: true}
@@ -33,6 +35,7 @@ steps:
           - {filename: "notes.txt ", localFilename: "notes.txt", bytes: 11111, contentType: "text/plain"}
           - {filename: "CON.txt", localFilename: "_CON.txt", bytes: 22222, contentType: "text/plain"}
           - {filename: "control.txt", bytes: 33333, contentType: "text/plain"}
+          - {filename: '..\up\back.txt', onDisk: "..-up-back.txt", bytes: 5555, contentType: "text/plain"}
       perRecipientBodies: null
     as: named
   - wait: {task: named, timeout: 60}
@@ -66,7 +69,7 @@ expect:
     messages:
       - recipients: ["bob@example.net"]
         headers: {Subject: "Sanitized names"}
-        attachments: {"notes.txt ": 11111, "CON.txt": 22222, "control.txt": 33333}
+        attachments: {"notes.txt ": 11111, "CON.txt": 22222, "control.txt": 33333, '=?utf-8?Q?..=5Cup=5Cback.txt?=': 5555}
   server_counts: {Sent: 1}
   db_matches_server: {}
   running: true

@@ -103,7 +103,7 @@ string File::filenameOnDisk() {
             return name;
         }
     }
-    regex e ("[\\/:|?*><\"#]");
+    regex e (R"([\\/:|?*><"#])");
     return regex_replace (filename(), e, "-");
 }
 
