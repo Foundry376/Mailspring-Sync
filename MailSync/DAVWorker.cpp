@@ -1698,7 +1698,12 @@ static string calendarOwnership(shared_ptr<DavXML> doc, xmlNodePtr responseNode,
     return mine ? "mine" : "other";
 }
 
+// The periodic pass and a refresh (sync-calendar) run on separate threads. Overlapping, both would
+// find a new calendar missing and insert it, and the second insert's constraint error stops calendar sync.
+static mutex calendarPassMtx;
+
 void DAVWorker::runCalendars() {
+    lock_guard<mutex> pass(calendarPassMtx);
     // Gmail uses calHost/calPrincipal set in constructor.
     // All other accounts use dynamic discovery (cached after first run).
     string calendarHomeURL = "";
