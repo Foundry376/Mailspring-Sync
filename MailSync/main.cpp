@@ -435,8 +435,7 @@ void runCalContactsSyncWorker() {
                 try {
                     davWorker->runCalendars();
                 } catch (SyncException & ex) {
-                    // Contacts use neither a calendar server nor a password the user entered, so they keep
-                    // syncing when that server refuses the login.
+                    // Contacts keep syncing: runContactsWorkers handles their own failures.
                     if (!noteCalendarLoginRefused(ex, davWorker->account)) {
                         throw;
                     }

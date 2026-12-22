@@ -4,7 +4,7 @@ description: >
   calendar server, instead of saving and then showing no calendar.
 source: https://github.com/Foundry376/Mailspring/issues/3174
 servers:
-  - {fake: dovecot, smtp: true, dav: radicale, separate_dav: {password: calendar-pass, entered_password: mistyped}}
+  - {fake: dovecot, smtp: true, dav: radicale, separate_dav: {password: calendar-pass, entered_password: mistyped, contacts: false}}
 mailboxes:
   INBOX: {messages: 1}
 steps:

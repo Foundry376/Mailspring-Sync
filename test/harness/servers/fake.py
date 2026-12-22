@@ -107,13 +107,15 @@ class FakeServer(Server):
         self.dav_url = dav_url
         # The account's `dav_calendar`: false is the client's unticked Calendar box.
         self.dav_calendar = dav_calendar
-        # `separate_dav: {personality, username, password}` is a calendar server of its own, apart
+        # `separate_dav: {personality, username, password}` is a DAV server of its own, apart
         # from the mail host, that accepts only that login: the account gets its address as
         # `dav_url` and the login as `dav_username` and `dav_password`. A missing username
         # is the mail username, which the account then leaves out. It holds the scenario's
-        # `calendars`; `dav` keeps the address books.
+        # `calendars` and `address_books`; `calendar: false` or `contacts: false`, the client's
+        # unticked boxes, leaves those on `dav` and sets `dav_calendar` or `dav_contacts`.
         self.separate_dav = None
         self.separate_dav_login = None
+        self.separate_dav_kinds = set()
         if separate_dav:
             if not dav:
                 raise ValueError("`separate_dav` needs `dav`, which stands in for the identity server")
@@ -124,6 +126,8 @@ class FakeServer(Server):
                                               login[1], context)
             # `entered_password:` is what the account holds instead, a mistyped one.
             self.separate_dav_login = (login[0], separate_dav.get("entered_password", login[1]))
+            self.separate_dav_kinds = {kind for kind, key in (("calendar", "calendar"), ("address_book", "contacts"))
+                                       if separate_dav.get(key, True)}
 
     def start(self):
         self.imap.start()
@@ -174,6 +178,8 @@ class FakeServer(Server):
                 "dav_url": self.separate_dav.host,
                 "dav_password": password,
                 **({"dav_username": username} if username else {}),
+                **({} if "calendar" in self.separate_dav_kinds else {"dav_calendar": False}),
+                **({} if "address_book" in self.separate_dav_kinds else {"dav_contacts": False}),
             }
         if self.dav_calendar is not None:
             kw["extra_settings"] = {**kw.get("extra_settings", {}), "dav_calendar": self.dav_calendar}

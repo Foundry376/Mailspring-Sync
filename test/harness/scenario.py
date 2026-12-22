@@ -334,7 +334,7 @@ class ScenarioRun:
         """Checked after every scenario with a DAV server, like the invariants: the engine never
         makes a DAV request in cleartext, where its Authorization header would be readable, and
         names itself in every one (a missing User-Agent gets IPs banned by some hosts), and never sends
-        the mail password to a calendar server that has a login of its own."""
+        the mail password to a separate DAV server that has a login of its own."""
         problems = []
         for dav in filter(None, [getattr(self.server, "dav", None), getattr(self.server, "separate_dav", None)]):
             cleartext = [r for r in dav.requests if r.scheme == "http"]
@@ -350,7 +350,7 @@ class ScenarioRun:
                                 "macOS ignores harness/tls's preload for a binary signed with the hardened runtime.")
         separate_dav = getattr(self.server, "separate_dav", None)
         if separate_dav and self.server.password in separate_dav.passwords_sent():
-            problems.append("the mail password was sent to the calendar server, which has a login of its own")
+            problems.append("the mail password was sent to the separate DAV server, which has a login of its own")
         return problems
 
     def run_step(self, step, allow_client: bool = True):
@@ -646,9 +646,9 @@ class ScenarioRun:
             raise ScenarioFailure(f"unknown server op {op!r}")
 
     def _dav(self, kind: str = ""):
-        """The DAV server holding `kind` ("calendar" or "address_book"): calendars are on
-        `separate_dav` when the server entry has one."""
-        if kind == "calendar" and getattr(self.server, "separate_dav", None):
+        """The DAV server holding `kind` ("calendar" or "address_book"): `separate_dav`, when the
+        server entry has one that holds it."""
+        if kind in getattr(self.server, "separate_dav_kinds", ()):
             return self.server.separate_dav
         dav = getattr(self.server, "dav", None)
         if dav is None:

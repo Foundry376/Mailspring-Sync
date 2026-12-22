@@ -346,6 +346,20 @@ static bool wellKnownAnswered(long httpStatus) {
     return httpStatus >= 200 && httpStatus < 500 && httpStatus != 408 && httpStatus != 429;
 }
 
+// The server the user entered as an https URL, a bare host given the scheme; "" for any other
+// scheme, since the password would follow (see wellKnownContextURL).
+static string enteredHTTPSURL(string url) {
+    if (url.find("://") == string::npos) {
+        url = "https://" + url;
+    }
+    return url.rfind("https://", 0) == 0 ? url : "";
+}
+
+static string hostOfHTTPSURL(const string & url) {
+    size_t pathStart = url.find("/", strlen("https://"));
+    return url.substr(strlen("https://"), pathStart == string::npos ? string::npos : pathStart - strlen("https://"));
+}
+
 // Where https://host/.well-known/<service> redirects, or "". Never over cleartext (RFC 6764 section 6:
 // "clients MUST first attempt an HTTP connection with TLS"): the next request carries the account's
 // password, and a cleartext answer, or an http:// target, would let anyone on the path choose where.
@@ -714,18 +728,30 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
     }
     
     string cardHost = "";
-    
-    // Try to use DNS SRV records to find the principal URL. We do this through a server API so that
-    // we don't have to compile C++ that does DNS lookups. On Win it's a pain and on Linux it generates
-    // a binary that is bound to a specific version of glibc which generates relocation errors when
-    // run on Ubuntu 18.
-    string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
-    string imapHost = account->IMAPHost();
-    json payload = {{"domain", domain}, {"imapHost", imapHost}};
-    json result = PerformJSONRequest(CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str()));
-    
-    if (result.count("carddavHost")) {
-        cardHost = result["carddavHost"].get<string>();
+    string configured = account->DAVContacts() ? account->DAVURL() : "";
+
+    if (configured != "") {
+        // Its host only: one host can serve calendars and contacts at different paths (Synology's
+        // /caldav/ and /carddav/), and the path entered may be the calendars'.
+        string url = enteredHTTPSURL(configured);
+        if (url == "") {
+            logger->warn("CardDAV: the configured server {} is not https, skipping contact sync", configured);
+            return nullptr;
+        }
+        cardHost = hostOfHTTPSURL(url);
+    } else {
+        // Try to use DNS SRV records to find the principal URL. We do this through a server API so that
+        // we don't have to compile C++ that does DNS lookups. On Win it's a pain and on Linux it generates
+        // a binary that is bound to a specific version of glibc which generates relocation errors when
+        // run on Ubuntu 18.
+        string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
+        string imapHost = account->IMAPHost();
+        json payload = {{"domain", domain}, {"imapHost", imapHost}};
+        json result = PerformJSONRequest(CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str()));
+
+        if (result.count("carddavHost")) {
+            cardHost = result["carddavHost"].get<string>();
+        }
     }
     
     if (cardHost == "") {
@@ -877,18 +903,16 @@ string DAVWorker::resolveCalendarHomeURL() {
 
     if (configured != "") {
         // The user's own answer replaces the identity server's. With a path it is the service root;
-        // a bare host still goes through .well-known. Never cleartext: see wellKnownContextURL.
-        if (configured.find("://") == string::npos) {
-            configured = "https://" + configured;
-        }
-        if (configured.rfind("https://", 0) != 0) {
+        // a bare host still goes through .well-known.
+        string url = enteredHTTPSURL(configured);
+        if (url == "") {
             logger->warn("CalDAV: the configured server {} is not https, skipping calendar discovery", configured);
             return "";
         }
-        size_t pathStart = configured.find("/", strlen("https://"));
-        caldavHost = configured.substr(strlen("https://"), pathStart == string::npos ? string::npos : pathStart - strlen("https://"));
-        if (pathStart != string::npos && pathStart + 1 < configured.size()) {
-            calRoot = configured;
+        caldavHost = hostOfHTTPSURL(url);
+        size_t pathStart = url.find("/", strlen("https://"));
+        if (pathStart != string::npos && pathStart + 1 < url.size()) {
+            calRoot = url;
         }
     } else {
         string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
@@ -2449,10 +2473,10 @@ bool DAVWorker::runForCalendarWithSyncToken(string calendarId, string url, share
 // WWW-Authenticate. This is more efficient (avoids an extra round-trip) and sidesteps
 // all server-specific header formatting quirks.
 const string DAVWorker::getAuthorizationHeader(DAVService service) {
-    // A calendar login of its own (a NAS or Nextcloud apart from the mail host) is used for
-    // calendar requests only, and then the mail password never goes to the calendar server.
-    // Contacts keep the mail login.
-    if (service == DAVService::Calendar && account->DAVCalendar() && account->DAVPassword() != "") {
+    // A login of its own (a NAS or Nextcloud apart from the mail host) goes to the services set to
+    // use the entered server, and then the mail password never goes to them.
+    const bool entered = service == DAVService::Calendar ? account->DAVCalendar() : account->DAVContacts();
+    if (entered && account->DAVPassword() != "") {
         string username = account->DAVUsername() != "" ? account->DAVUsername() : account->IMAPUsername();
         string plain = username + ":" + account->DAVPassword();
         string encoded = MailUtils::toBase64(plain.c_str(), strlen(plain.c_str()));

@@ -9,7 +9,7 @@ env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
   CALENDAR_SYNC_INTERVAL: 2     # contacts every 10s
 servers:
-  - {fake: dovecot, dav: radicale, separate_dav: {password: calendar-pass}}
+  - {fake: dovecot, dav: radicale, separate_dav: {password: calendar-pass, contacts: false}}
 mailboxes:
   INBOX: {messages: 1}
 calendars:

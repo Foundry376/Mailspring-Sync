@@ -74,16 +74,18 @@ public:
     
     string containerFolder();
 
-    // The CalDAV server the user entered, or "" to discover one.
+    // The DAV server the user entered, or "" to discover one.
     string DAVURL();
 
-    // A login for the calendar server only, or "" to use the IMAP login. An empty username with
+    // A login of its own for that server, or "" to use the IMAP login. An empty username with
     // a password set means the IMAP username.
     string DAVUsername();
     string DAVPassword();
 
-    // Whether calendars use the server and login above, rather than discovery and the IMAP login.
+    // Whether calendars and contacts use the server and login above, rather than discovery and
+    // the IMAP login.
     bool DAVCalendar();
+    bool DAVContacts();
 };
 
 #endif /* Account_hpp */

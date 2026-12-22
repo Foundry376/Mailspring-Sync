@@ -280,11 +280,14 @@ An event or card may also be its whole iCalendar or vCard text.
 engine uses instead of discovery; `{host}` is the fake's host and port. `dav_calendar: false`
 sets the account's `dav_calendar`, so calendars keep discovery and the mail login.
 
-`separate_dav: {personality, username, password}` on the entry adds a calendar server of its own,
-apart from the mail host, that accepts only that login. It holds the `calendars`; the account gets
-its address as `dav_url` and the login as `dav_username` and `dav_password` (no username:
-the mail username). `dav` keeps the address books. After every such scenario the harness fails it
-if the mail password reached the calendar server. `dav: {server: calendar, ...}` checks that server.
+`separate_dav: {personality, username, password}` on the entry adds a DAV server of its own,
+apart from the mail host, that accepts only that login. It holds the `calendars` and
+`address_books`; the account gets its address as `dav_url` and the login as `dav_username` and
+`dav_password` (no username: the mail username). `calendar: false` or `contacts: false`, the
+client's unticked boxes, leaves those collections on `dav` and sets `dav_calendar` or
+`dav_contacts`. After every such scenario the harness fails it if the mail password reached the
+separate server. `dav: {server: calendar, ...}` checks the server holding the calendars, and
+`server: address_book` the one holding the address books.
 `self_signed: true` gives it a certificate the engine doesn't trust, and `entered_password:` puts
 that password in the account instead of the right one.
 

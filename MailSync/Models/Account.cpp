@@ -245,3 +245,8 @@ bool Account::DAVCalendar() {
     json & s = _data["settings"];
     return s.count("dav_calendar") ? s["dav_calendar"].get<bool>() : true;
 }
+
+bool Account::DAVContacts() {
+    json & s = _data["settings"];
+    return s.count("dav_contacts") ? s["dav_contacts"].get<bool>() : true;
+}
