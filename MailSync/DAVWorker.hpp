@@ -47,6 +47,8 @@ class DAVWorker {
     bool contactsDiscoveryComplete = false;
     shared_ptr<ContactBook> cachedAddressBook = nullptr;
     int contactsValidationFailures = 0;
+    // What the address book server's hrefs lack compared with the URLs it answers at.
+    string cardPathPrefix = "";
 
     // In-memory discovery cache for CalDAV
     bool calendarsDiscoveryComplete = false;
@@ -77,7 +79,7 @@ public:
     DAVWorker(shared_ptr<Account> account);
     
     shared_ptr<ContactBook> resolveAddressBook();
-    string resolveCalendarHomeURL();
+    string resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * principalAnswer = nullptr);
     // Removes the calendars held when the account's calendar settings have changed; see the .cpp.
     bool forgetCalendarsOfAnotherServer();
 
@@ -109,7 +111,7 @@ public:
     void writeAndResyncEvent(shared_ptr<Event> event, const string & icsData, const string & baseEtag, const set<string> & ownAddresses);
     void deleteEvent(shared_ptr<Event> event);
 
-    // Which login a request uses: calendars can have their own, contacts use the mail login.
+    // Which login a request uses: the entered one, for the services set to use it, or the mail login.
     const string getAuthorizationHeader(DAVService service);
 
     shared_ptr<DavXML> performXMLRequest(DAVService service, string path, string method, string payload = "", string depth = "1");

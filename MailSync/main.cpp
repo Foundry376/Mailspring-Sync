@@ -497,7 +497,7 @@ static json _rejectedCertificate(string service, string host, unsigned int port,
 static string _testCalendarServer(shared_ptr<Account> account) {
     try {
         DAVWorker worker(account);
-        string home = worker.resolveCalendarHomeURL();
+        string home = worker.resolveHomeSetURL(DAVService::Calendar);
         if (home == "") {
             alogger.log("No calendar home was found at " + account->DAVURL() + ".\n");
             return "ErrorCalendarNotFound";
