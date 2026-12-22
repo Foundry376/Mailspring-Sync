@@ -65,6 +65,9 @@ class DAVWorker {
     string homeSetURLFromRoot(DAVService service, const string & root, bool rootIsGuess, string & missing, shared_ptr<DavXML> * principalAnswer);
     bool validateCachedAddressBook();
     void removeContactsInBook(shared_ptr<ContactBook> ab);
+    bool removeCalendarsHeld();
+    bool removeAddressBookHeld();
+    shared_ptr<ContactBook> addressBookForWrite();
 
     // Rate limiting state (shared for CalDAV and CardDAV)
     // Implements RFC 6585 (429) and RFC 7231 (Retry-After) compliance
@@ -83,8 +86,8 @@ public:
     
     shared_ptr<ContactBook> resolveAddressBook();
     string resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * principalAnswer = nullptr);
-    // Removes the calendars held when the account's calendar settings have changed; see the .cpp.
-    bool forgetCalendarsOfAnotherServer();
+    // Removes the calendars or contacts held when the account's settings for them have changed; see the .cpp.
+    bool forgetDataOfAnotherServer(DAVService service);
 
     // The URL to request for an absolute path the calendar server gave in an href.
     string calendarURLForPath(const string & baseURL, const string & path);

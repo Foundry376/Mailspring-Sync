@@ -596,6 +596,7 @@ void DAVWorker::runContacts() {
 
     // First sync or after cache invalidation: perform full discovery
     if (!contactsDiscoveryComplete) {
+        forgetDataOfAnotherServer(DAVService::Contacts);
         try {
             logger->info("Performing full CardDAV address book discovery");
             cachedAddressBook = resolveAddressBook();
@@ -887,7 +888,7 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
 
 /*
  Removes every contact and group synced from this book. Called when a different address book is
- selected: an initial sync-collection only reports the members of the new book (RFC 6578
+ selected, or the account's settings change: an initial sync-collection only reports the members of the new book (RFC 6578
  section 3.4), so the previous book's cards would otherwise stay in the contact list.
 */
 void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
@@ -1076,16 +1077,18 @@ string DAVWorker::homeSetURLFromRoot(DAVService service, const string & root, bo
 }
 
 /*
- The account's calendars come from the server and login in its settings, or from discovery when it
- has none. Once those settings change, the calendars held belong to another server or account, and
- pruning in runCalendars() can't tell, since it trusts only a listing that names a calendar held here.
- So the settings are remembered, and a change removes the calendars and events held. Discovery's
- answers never remove anything: a 404 or a missing home set can be a server's bad day.
- Returns whether calendars were removed.
+ The account's calendars and contacts come from the server and login in its settings, or from
+ discovery when it has none. Once those settings change, the ones held belong to another server or
+ account, and sync can't tell: pruning in runCalendars() trusts only a listing that names a calendar
+ held here, and resolveAddressBook() keeps its book when it finds no other. So the settings are
+ remembered, and a change removes what the service holds. Discovery's answers never remove anything:
+ a 404 or a missing home set can be a server's bad day.
+ Returns whether anything was removed.
 */
-bool DAVWorker::forgetCalendarsOfAnotherServer() {
-    const string key = "caldav-settings-" + account->id();
-    const bool entered = account->DAVCalendar();
+bool DAVWorker::forgetDataOfAnotherServer(DAVService service) {
+    const bool calendars = service == DAVService::Calendar;
+    const string key = string(calendars ? "caldav" : "carddav") + "-settings-" + account->id();
+    const bool entered = calendars ? account->DAVCalendar() : account->DAVContacts();
     const string current = json{{"url", entered ? account->DAVURL() : ""}, {"username", entered ? account->DAVUsername() : ""}}.dump();
     string previous = store->getKeyValue(key);
     if (previous == "") {
@@ -1095,14 +1098,30 @@ bool DAVWorker::forgetCalendarsOfAnotherServer() {
     if (previous == current) {
         return false;
     }
+    const bool removed = calendars ? removeCalendarsHeld() : removeAddressBookHeld();
+    store->saveKeyValue(key, current);
+    return removed;
+}
+
+bool DAVWorker::removeCalendarsHeld() {
     auto calendars = store->findAll<Calendar>(Query().equal("accountId", account->id()));
     for (auto & calendar : calendars) {
         size_t removed = store->removeCalendarAndEvents(calendar.get());
         logger->info("Removed calendar '{}' and its {} events; the account's calendar settings changed",
                      calendar->name(), removed);
     }
-    store->saveKeyValue(key, current);
     return !calendars.empty();
+}
+
+bool DAVWorker::removeAddressBookHeld() {
+    auto book = store->find<ContactBook>(Query().equal("accountId", account->id()));
+    if (book == nullptr || book->source() != CARDDAV_SYNC_SOURCE) {
+        return false;
+    }
+    removeContactsInBook(book);
+    store->remove(book.get());
+    logger->info("Removed the address book at {}; the account's contacts settings changed", book->url());
+    return true;
 }
 
 string DAVWorker::calendarURLForPath(const string & baseURL, const string & path) {
@@ -1124,7 +1143,7 @@ string DAVWorker::resolvedCalendarURL(const string & calPath) {
     // runCalendars() call having populated the cache).
     if (!calendarsDiscoveryComplete) {
         // The calendar of the event being written may belong to the previous server.
-        if (forgetCalendarsOfAnotherServer()) {
+        if (forgetDataOfAnotherServer(DAVService::Calendar)) {
             throw SyncException("calendar-server-changed", "The account's calendar server has changed", false);
         }
         cachedCalendarHomeURL = resolveHomeSetURL(DAVService::Calendar);
@@ -1136,11 +1155,22 @@ string DAVWorker::resolvedCalendarURL(const string & calPath) {
     return calendarURLForPath(cachedCalendarHomeURL, calPath);
 }
 
-void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
-    shared_ptr<ContactBook> ab = store->find<ContactBook>(Query().equal("accountId", account->id()));
-
+// The address book a contact task writes to, or nullptr when the account has none.
+shared_ptr<ContactBook> DAVWorker::addressBookForWrite() {
+    // The contact being written may belong to the previous server.
+    if (forgetDataOfAnotherServer(DAVService::Contacts)) {
+        throw SyncException("contacts-server-changed", "The account's contacts server has changed", false);
+    }
+    auto ab = store->find<ContactBook>(Query().equal("accountId", account->id()));
     if (ab == nullptr) {
         logger->warn("No address book found.");
+    }
+    return ab;
+}
+
+void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
+    shared_ptr<ContactBook> ab = addressBookForWrite();
+    if (ab == nullptr) {
         return;
     }
 
@@ -1203,11 +1233,8 @@ void DAVWorker::deleteContact(shared_ptr<Contact> contact) {
         return;
     }
 
-    shared_ptr<ContactBook> ab = store->find<ContactBook>(Query().equal("accountId", account->id()));
-    string vcf = contact->info()["vcf"].get<string>();
-    
+    shared_ptr<ContactBook> ab = addressBookForWrite();
     if (ab == nullptr) {
-        logger->warn("No address book found.");
         return;
     }
 
@@ -1831,7 +1858,7 @@ void DAVWorker::runCalendars() {
         calendarHomeURL = calHost + calPrincipal;
     } else {
         if (!calendarsDiscoveryComplete) {
-            forgetCalendarsOfAnotherServer();
+            forgetDataOfAnotherServer(DAVService::Calendar);
             try {
                 logger->info("Performing CalDAV calendar home-set discovery");
                 cachedCalendarHomeURL = resolveHomeSetURL(DAVService::Calendar);
