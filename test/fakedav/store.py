@@ -38,6 +38,7 @@ class Collection:
     resources: dict = field(default_factory=dict)   # resource name -> Resource
     changes: list = field(default_factory=list)     # the name each revision changed
     oldest_token: int = 0                           # tokens before this revision have expired
+    report_delay: float = 0                         # seconds every REPORT on it answers late
 
     @property
     def sync_token(self) -> str:
