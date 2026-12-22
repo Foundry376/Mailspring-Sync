@@ -1,0 +1,55 @@
+name: caldav-separate-login
+description: >
+  A calendar on a server of its own, with its own username and password (a Synology NAS, or a
+  Nextcloud apart from the mail host): calendar discovery, sync, a new event and a delete use that
+  login, and contacts keep the mail login on the mail host. The calendar server accepts only its
+  own login, and the harness fails any scenario that sends it the mail password.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale, calendar_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass}}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  # The first contact and calendar pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}}, timeout: 60}
+  - client.task:
+      __cls: SyncbackEventTask
+      calendar_of: Work
+      event:
+        ics: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mailspring//harness//EN\r\nBEGIN:VEVENT\r\nUID:uid-new\r\nDTSTAMP:20261001T000000Z\r\nDTSTART:20261024T090000Z\r\nDTEND:20261024T100000Z\r\nSUMMARY:New\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    as: create
+  - wait: {task: create}
+  - assert:
+      calendars_match_server: {}
+      dav:
+        server: calendar
+        holds:
+          work:
+            uid-new.ics: {has: ["SUMMARY:New"]}
+  - client.task: {__cls: DestroyEventTask, events_of: ["uid-new|"]}
+    as: delete
+  - wait: {task: delete}
+  - assert:
+      dav:
+        server: calendar
+        holds: {work: {uid-new.ics: null}}
+expect:
+  task_error: {create: null, delete: null}
+  contacts_match_server: {}
+  calendars_match_server: {}
+  dav:
+    # Contacts only: the calendars were never looked for on the mail host.
+    requests: {"^GET /.well-known/caldav$": 0, "^GET /.well-known/carddav$": 1}
+  running: true

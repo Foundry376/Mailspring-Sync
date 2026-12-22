@@ -110,9 +110,10 @@ Steps:
 | `server.graph_events_delay: {seconds: n}` | answer each events listing n seconds late, with the events as they stood when it was asked, so a write lands mid-pass (`graph-calendar-event-create-during-pass`) |
 | `server.graph_contacts_page_delay: {seconds: n}` | answer each contact delta page after the first n seconds late, so a write lands mid-read (`graph-contacts-create-during-full-read`) |
 | `server.dav_put: {collection, resource, data}`, `server.dav_delete: {collection, resource}`, `server.dav_create_calendar: {collection, name, events, ...}`, `server.dav_delete_collection: {collection}`, `server.dav_expire_sync_tokens: {collection}` | what another client, or the server, does to a calendar or address book (`caldav-*`) |
+| `server.dav_personality: {name, kind}`, `server.dav_password: {password, kind}` | the DAV server answers as another personality, or accepts only a new password, from now on; `kind: calendar` picks a separate calendar server |
 | `force_scans: {}` | backdate `lastDeep`/`lastShallow` in the DB and wake (see Stopgaps) |
 | `db.sql: [statements]` | write the stopped engine's database (only under `restart: {before: [...]}`), to reproduce a stored state whose producing path is unknown; every derived layer must be written consistently |
-| `restart: {binary: path, before: [steps]}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen) |
+| `restart: {binary: path, before: [steps], settings: {key: value}}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen); `settings:` changes the account's settings as "Update Settings..." does, a null removing one |
 | `snapshot: name`, `assert: {...}` | mid-scenario checkpoints |
 
 A scenario may also start on another build with a top-level `binary: ab/mailsync-0df7864`
@@ -127,8 +128,10 @@ upgrades the schema.
 
 A top-level `env: {NAME: value}` is added to the engine's environment on every launch, for
 the knobs the engine reads from it: `ORPHAN_SWEEP_MAX_WAIT` (seconds; default one day) is how
-long the orphan sweep waits for a folder that has not been fully scanned, and `CALENDAR_SYNC_NOW`
-(seconds since the epoch) pins the calendar sync window's "now", so fixture events keep fixed dates.
+long the orphan sweep waits for a folder that has not been fully scanned, `CALENDAR_SYNC_NOW`
+(seconds since the epoch) pins the calendar sync window's "now", so fixture events keep fixed dates,
+and `CALENDAR_SYNC_INTERVAL` (seconds; default 15 minutes) is the time between calendar passes,
+with contacts every fifth.
 
 Expectations: `db_matches_server` (placements: every (folder, UID) on the server is a
 message locally with the same Message-ID and tracked flags, and nothing local is missing on
@@ -273,12 +276,24 @@ address_books:
 
 An event or card may also be its whole iCalendar or vCard text.
 
+`caldav_url: "https://{host}/path/"` on the entry sets the account's own CalDAV address, which the
+engine uses instead of discovery; `{host}` is the fake's host and port.
+
+`calendar_dav: {personality, username, password}` on the entry adds a calendar server of its own,
+apart from the mail host, that accepts only that login. It holds the `calendars`; the account gets
+its address as `caldav_url` and the login as `caldav_username` and `caldav_password` (no username:
+the mail username). `dav` keeps the address books. After every such scenario the harness fails it
+if the mail password reached the calendar server. `dav: {server: calendar, ...}` checks that server.
+`self_signed: true` gives it a certificate the engine doesn't trust, and `entered_password:` puts
+that password in the account instead of the right one.
+
 - **Oracle.** `calendars_match_server: {}` and `contacts_match_server: {}` compare the engine's
   rows with the server's collections, hrefs and etags, as `db_matches_server` does for mail;
   `missing: [hrefs]` names what the engine rightly leaves out. `dav: {requests, holds}` checks
   what the server was asked and what the engine wrote to it. `events`, `calendars` and
   `contacts` check the rows' contents.
-- **Timing.** The first pass starts 15 s after launch and is the only one to sync contacts;
+- **Timing.** The first pass starts 15 s after launch and syncs contacts too; later passes come
+  every 15 minutes, or every `CALENDAR_SYNC_INTERVAL` seconds, with contacts on every fifth.
   `client.sync_calendar` runs a calendar pass at once. Neither signals its end: wait with
   `wait: {expect: {calendars_match_server: {}}}`. The two kinds of pass can overlap, so a
   scenario about what a later pass does waits for `Calendar sync pass 1, with contacts` first.
@@ -430,6 +445,20 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-event-write | create, edit, delete, and an edit refused with 412 takes the server's copy | fake +dav |
 | carddav-address-book-lists-itself | a sync-collection that lists the address book itself, and a 400 to a multiget naming it (iCloud): every card still stored | fake +dav ×2 |
 | carddav-sync-collection-in-pages | a sync-collection cut after two cards and marked with a 507 for the address book: the engine asks for the rest | fake +dav ×2 |
+| caldav-configured-url | a CalDAV URL with a path in the account's settings is the service root; .well-known isn't asked | fake +dav |
+| caldav-configured-host | a bare host in the account's settings goes through https and .well-known | fake +dav |
+| caldav-proxy-mount | a server whose hrefs leave out the path it is mounted at: sync, create, edit, conflict and delete | fake +dav |
+| caldav-separate-login | a calendar server with its own username and password: discovery, sync, create and delete use it; contacts keep the mail login | fake +dav ×2 |
+| caldav-separate-password | a calendar password without a username goes with the mail username | fake +dav ×2 |
+| caldav-server-changed | clearing the calendar settings moves the calendars to the server discovery names; the old server's calendars and events go, contacts stay | fake +dav ×2 |
+| caldav-login-changed | a new calendar username on the same server removes the first account's calendars and events | fake +dav ×2 |
+| caldav-discovery-finds-nothing | discovery that finds no calendar server, or a DAV root that answers 404, removes nothing while the settings are unchanged | fake +dav |
+| caldav-write-after-settings-change | an event edited after the settings change, before the first pass: its worker removes the previous server's calendars and refuses the edit (`calendar-server-changed`) | fake +dav ×2 |
+| caldav-settings-not-remembered | an account synced before calendar settings were remembered keeps its calendars | fake +dav |
+| caldav-connect-check (+ -login-refused, -self-signed, -not-found) | `--mode test` checks a calendar server entered in the settings, before SMTP sends its test email: passes, or fails for the calendar (SMTP not tried) with `ErrorAuthentication`, `ErrorCalendarCertificate` or `ErrorCalendarNotFound` | fake +smtp +dav (×2) |
+| caldav-server-login-refused | a mistyped calendar password (401) removes nothing and stops only calendar sync, whose passes and refreshes don't try it again; contacts go on; the right one resumes sync | fake +dav ×2 |
+| caldav-refresh-login-refused | a refresh before the first pass gets the 401: it marks the login refused, so later refreshes and the pass skip calendars; contacts go on | fake +dav ×2 |
+| caldav-discovered-login-refused | the mail host's DAV server refuses the mail login: calendar and contact sync both stop, and nothing is removed | fake +dav |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |

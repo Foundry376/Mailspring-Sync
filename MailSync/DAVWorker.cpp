@@ -363,9 +363,9 @@ static string wellKnownContextURL(shared_ptr<spdlog::logger> logger, const strin
 // answers with a redirect: nothing named a DAV service there, and a website redirects its root. A
 // redirect from a root that .well-known did name, or one reached because the .well-known probe
 // failed, is thrown like any other failure, because mailsync does not follow it.
-static shared_ptr<DavXML> principalAtDiscoveryRoot(DAVWorker * worker, const string & root, bool rootIsGuess) {
+static shared_ptr<DavXML> principalAtDiscoveryRoot(DAVWorker * worker, DAVService service, const string & root, bool rootIsGuess) {
     try {
-        return worker->performXMLRequest(root, "PROPFIND",
+        return worker->performXMLRequest(service, root, "PROPFIND",
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
             "<A:propfind xmlns:A=\"DAV:\"><A:prop>"
             "<A:current-user-principal/><A:principal-URL/><A:resourcetype/>"
@@ -377,6 +377,28 @@ static shared_ptr<DavXML> principalAtDiscoveryRoot(DAVWorker * worker, const str
         }
         throw;
     }
+}
+
+/*
+ The path prefix a server leaves out of its hrefs, or "". Open-Xchange behind a proxy that maps
+ /servlet/dav/ to its DAV root (domainFactory, December 2026) answers a PROPFIND of /servlet/dav/ with
+ an href of "/" and a principal of /principals/users/<id>, which the host only serves at
+ /servlet/dav/principals/users/<id>. The answer to a Depth 0 PROPFIND is about the requested resource, so
+ whatever the requested path has in front of the answered one is missing from every other href too.
+*/
+static string unreportedPathPrefix(const string & requestedURL, const string & answeredHref) {
+    if (answeredHref.empty() || answeredHref[0] != '/') return "";
+    size_t hostStart = requestedURL.find("://");
+    size_t pathStart = requestedURL.find("/", hostStart == string::npos ? 0 : hostStart + 3);
+    if (pathStart == string::npos) return "";
+
+    string requested = requestedURL.substr(pathStart);
+    string answered = answeredHref;
+    while (!requested.empty() && requested.back() == '/') requested.pop_back();
+    while (!answered.empty() && answered.back() == '/') answered.pop_back();
+    if (requested.size() <= answered.size()) return "";
+    size_t prefixLength = requested.size() - answered.size();
+    return requested.compare(prefixLength, string::npos, answered) == 0 ? requested.substr(0, prefixLength) : "";
 }
 
 // Rate limiting constants (RFC 6585/7231 compliance)
@@ -569,7 +591,7 @@ bool DAVWorker::validateCachedAddressBook() {
     try {
         // Lightweight PROPFIND for ctag only (depth 0 = single resource)
         // This validates the URL is still accessible without fetching all contacts
-        auto doc = performXMLRequest(
+        auto doc = performXMLRequest(DAVService::Contacts,
             cachedAddressBook->url(),
             "PROPFIND",
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
@@ -722,7 +744,7 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
     }
     
     // Fetch the current user principal URL from the CardDav root
-    auto principalDoc = principalAtDiscoveryRoot(this, cardRoot, rootIsGuess && wellKnownAnswered(wellKnownStatus));
+    auto principalDoc = principalAtDiscoveryRoot(this, DAVService::Contacts, cardRoot, rootIsGuess && wellKnownAnswered(wellKnownStatus));
     if (principalDoc == nullptr) {
         logger->info("CardDAV: {} redirects and nothing names a service there, skipping contact sync", cardRoot);
         return nullptr;
@@ -733,7 +755,7 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
     }
     
     // Fetch the address book home set URL from the user principal URL. Depth 0, as for calendars.
-    auto abSetDoc = performXMLRequest(cardPrincipal, "PROPFIND", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><A:propfind xmlns:A=\"DAV:\"><A:prop><A:displayname/><A:resourcetype/><B:addressbook-home-set xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/><B:directory-gateway xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/></A:prop></A:propfind>", "0");
+    auto abSetDoc = performXMLRequest(DAVService::Contacts, cardPrincipal, "PROPFIND", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><A:propfind xmlns:A=\"DAV:\"><A:prop><A:displayname/><A:resourcetype/><B:addressbook-home-set xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/><B:directory-gateway xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/></A:prop></A:propfind>", "0");
     auto abSetURL = abSetDoc->nodeContentAtXPath("//carddav:addressbook-home-set/D:href/text()");
     if (abSetURL.find("://") == string::npos) {
         abSetURL = replacePath(cardRoot, abSetURL);
@@ -744,7 +766,7 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
     }));
 
     // Hit the home address book set to retrieve the individual address books (including ctag)
-    auto abSetContentsDoc = performXMLRequest(abSetURL, "PROPFIND",
+    auto abSetContentsDoc = performXMLRequest(DAVService::Contacts, abSetURL, "PROPFIND",
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
         "<d:propfind xmlns:d=\"DAV:\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\">"
         "<d:prop><d:resourcetype /><d:displayname /><cs:getctag /><d:current-user-privilege-set />"
@@ -849,16 +871,35 @@ void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
  Throws SyncException on transient errors; caller handles.
 */
 string DAVWorker::resolveCalendarHomeURL() {
-    string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
-    string imapHost = account->IMAPHost();
-    json payload = {{"domain", domain}, {"imapHost", imapHost}};
-    json result = PerformJSONRequest(
-        CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str())
-    );
-
     string caldavHost = "";
-    if (result.count("caldavHost")) {
-        caldavHost = result["caldavHost"].get<string>();
+    string calRoot = "";
+    string configured = account->caldavURL();
+
+    if (configured != "") {
+        // The user's own answer replaces the identity server's. With a path it is the service root;
+        // a bare host still goes through .well-known. Never cleartext: see wellKnownContextURL.
+        if (configured.find("://") == string::npos) {
+            configured = "https://" + configured;
+        }
+        if (configured.rfind("https://", 0) != 0) {
+            logger->warn("CalDAV: the configured server {} is not https, skipping calendar discovery", configured);
+            return "";
+        }
+        size_t pathStart = configured.find("/", strlen("https://"));
+        caldavHost = configured.substr(strlen("https://"), pathStart == string::npos ? string::npos : pathStart - strlen("https://"));
+        if (pathStart != string::npos && pathStart + 1 < configured.size()) {
+            calRoot = configured;
+        }
+    } else {
+        string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
+        string imapHost = account->IMAPHost();
+        json payload = {{"domain", domain}, {"imapHost", imapHost}};
+        json result = PerformJSONRequest(
+            CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str())
+        );
+        if (result.count("caldavHost")) {
+            caldavHost = result["caldavHost"].get<string>();
+        }
     }
     if (caldavHost == "") {
         return "";
@@ -866,8 +907,10 @@ string DAVWorker::resolveCalendarHomeURL() {
 
     // .well-known/caldav redirect to find service root
     long wellKnownStatus = 0;
-    string calRoot = wellKnownContextURL(logger, caldavHost, "caldav", &wellKnownStatus);
     bool rootIsGuess = false;
+    if (calRoot == "") {
+        calRoot = wellKnownContextURL(logger, caldavHost, "caldav", &wellKnownStatus);
+    }
     if (calRoot == "" || calRoot.find("/.well-known") != string::npos) {
         // With the scheme, so replacePath() resolves the principal's href against a full URL.
         calRoot = "https://" + caldavHost + "/";
@@ -875,7 +918,7 @@ string DAVWorker::resolveCalendarHomeURL() {
     }
 
     // PROPFIND root → current-user-principal (RFC 5397)
-    auto principalDoc = principalAtDiscoveryRoot(this, calRoot, rootIsGuess && wellKnownAnswered(wellKnownStatus));
+    auto principalDoc = principalAtDiscoveryRoot(this, DAVService::Calendar, calRoot, rootIsGuess && wellKnownAnswered(wellKnownStatus));
     if (principalDoc == nullptr) {
         logger->info("CalDAV: {} redirects and nothing names a service there, skipping calendar discovery", calRoot);
         return "";
@@ -885,15 +928,18 @@ string DAVWorker::resolveCalendarHomeURL() {
         logger->info("CalDAV: server returned no current-user-principal, skipping calendar discovery");
         return "";
     }
-    if (calPrincipalURL.find("://") == string::npos) {
-        calPrincipalURL = replacePath(calRoot, calPrincipalURL);
-    }
-
     cachedCalPrincipalPath = normalizeHref(calPrincipalURL);
+    calPathPrefix = unreportedPathPrefix(calRoot, principalDoc->nodeContentAtXPath("//D:response/D:href/text()"));
+    if (calPathPrefix != "") {
+        logger->info("CalDAV: the server's hrefs leave out {}, adding it to requests", calPathPrefix);
+    }
+    if (calPrincipalURL.find("://") == string::npos) {
+        calPrincipalURL = calendarURLForPath(calRoot, calPrincipalURL);
+    }
 
     // PROPFIND principal → calendar-home-set (RFC 4791 §6.2.1). Depth 0: at Depth 1 Nextcloud also
     // answers for the principal's calendar-proxy-read/-write children, and the last home set wins.
-    auto homeSetDoc = performXMLRequest(calPrincipalURL, "PROPFIND",
+    auto homeSetDoc = performXMLRequest(DAVService::Calendar, calPrincipalURL, "PROPFIND",
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
         "<d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
         "<d:prop><c:calendar-home-set/></d:prop></d:propfind>",
@@ -904,10 +950,44 @@ string DAVWorker::resolveCalendarHomeURL() {
         return "";
     }
     if (homeSetURL.find("://") == string::npos) {
-        homeSetURL = replacePath(calRoot, homeSetURL);
+        homeSetURL = calendarURLForPath(calRoot, homeSetURL);
     }
 
     return homeSetURL;
+}
+
+/*
+ The account's calendars come from the server and login in its settings, or from discovery when it
+ has none. Once those settings change, the calendars held belong to another server or account, and
+ pruning in runCalendars() can't tell, since it trusts only a listing that names a calendar held here.
+ So the settings are remembered, and a change removes the calendars and events held. Discovery's
+ answers never remove anything: a 404 or a missing home set can be a server's bad day.
+ Returns whether calendars were removed.
+*/
+bool DAVWorker::forgetCalendarsOfAnotherServer() {
+    const string key = "caldav-settings-" + account->id();
+    const string current = json{{"url", account->caldavURL()}, {"username", account->caldavUsername()}}.dump();
+    string previous = store->getKeyValue(key);
+    if (previous == "") {
+        // Accounts synced before these settings existed used discovery.
+        previous = json{{"url", ""}, {"username", ""}}.dump();
+    }
+    if (previous == current) {
+        return false;
+    }
+    auto calendars = store->findAll<Calendar>(Query().equal("accountId", account->id()));
+    for (auto & calendar : calendars) {
+        size_t removed = store->removeCalendarAndEvents(calendar.get());
+        logger->info("Removed calendar '{}' and its {} events; the account's calendar settings changed",
+                     calendar->name(), removed);
+    }
+    store->saveKeyValue(key, current);
+    return !calendars.empty();
+}
+
+string DAVWorker::calendarURLForPath(const string & baseURL, const string & path) {
+    if (calPathPrefix == "") return replacePath(baseURL, path);
+    return replacePath(baseURL, calPathPrefix + (path.find("/") == 0 ? path : "/" + path));
 }
 
 string DAVWorker::resolvedCalendarURL(const string & calPath) {
@@ -924,13 +1004,17 @@ string DAVWorker::resolvedCalendarURL(const string & calPath) {
     // (e.g., created by TaskProcessor for a single syncback task without a prior
     // runCalendars() call having populated the cache).
     if (!calendarsDiscoveryComplete) {
+        // The calendar of the event being written may belong to the previous server.
+        if (forgetCalendarsOfAnotherServer()) {
+            throw SyncException("calendar-server-changed", "The account's calendar server has changed", false);
+        }
         cachedCalendarHomeURL = resolveCalendarHomeURL();
         calendarsDiscoveryComplete = true;
     }
     if (cachedCalendarHomeURL.empty()) {
         throw SyncException("no-caldav", "CalDAV is not available for this account", false);
     }
-    return replacePath(cachedCalendarHomeURL, calPath);
+    return calendarURLForPath(cachedCalendarHomeURL, calPath);
 }
 
 void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
@@ -966,7 +1050,7 @@ void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
         // read the card back to ingest server-side changes and the new etag
         // IMPORTANT: We receive a new copy of this contact with possibly new data.
         // DO NOT SAVE the one in the outer scope!
-        auto abDoc = performXMLRequest(ab->url(), "REPORT", "<c:addressbook-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><d:getetag /><c:address-data /></d:prop><d:href>" + xmlEscape(href) + "</d:href></c:addressbook-multiget>");
+        auto abDoc = performXMLRequest(DAVService::Contacts, ab->url(), "REPORT", "<c:addressbook-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><d:getetag /><c:address-data /></d:prop><d:href>" + xmlEscape(href) + "</d:href></c:addressbook-multiget>");
         abDoc->evaluateXPath("//D:response", ([&](xmlNodePtr node) {
             bool isGroup = false;
             auto serverside = ingestAddressDataNode(abDoc, node, isGroup);
@@ -1027,7 +1111,7 @@ void DAVWorker::runForAddressBook(shared_ptr<ContactBook> ab) {
     map<ETAG, string> remote {};
 
     {
-        auto etagsDoc = performXMLRequest(ab->url(), "REPORT", "<c:addressbook-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><d:getetag /></d:prop></c:addressbook-query>");
+        auto etagsDoc = performXMLRequest(DAVService::Contacts, ab->url(), "REPORT", "<c:addressbook-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><d:getetag /></d:prop></c:addressbook-query>");
 
         etagsDoc->evaluateXPath("//D:response", ([&](xmlNodePtr node) {
             auto etag = etagsDoc->nodeContentAtXPath(".//D:getetag/text()", node);
@@ -1080,7 +1164,7 @@ void DAVWorker::runForAddressBook(shared_ptr<ContactBook> ab) {
         }
 
         // Fetch the data
-        auto abDoc = performXMLRequest(ab->url(), "REPORT", "<c:addressbook-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><d:getetag /><c:address-data /></d:prop>" + payload + "</c:addressbook-multiget>");
+        auto abDoc = performXMLRequest(DAVService::Contacts, ab->url(), "REPORT", "<c:addressbook-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><d:getetag /><c:address-data /></d:prop>" + payload + "</c:addressbook-multiget>");
 
         // Phase 1: Parse XML and VCard data OUTSIDE the transaction
         vector<ParsedContact> parsed;
@@ -1219,7 +1303,7 @@ bool DAVWorker::runForAddressBookWithSyncToken(shared_ptr<ContactBook> ab, int r
         bool http507Received = false;
         try {
             // RFC 6578 requires Depth: 0 for sync-collection
-            syncDoc = performXMLRequest(ab->url(), "REPORT", query, "0");
+            syncDoc = performXMLRequest(DAVService::Contacts, ab->url(), "REPORT", query, "0");
         } catch (SyncException & e) {
             // Check for HTTP 507 (Insufficient Storage) - some servers return this as HTTP status
             // instead of embedding it in the 207 Multi-Status response per RFC 6578
@@ -1334,7 +1418,7 @@ bool DAVWorker::runForAddressBookWithSyncToken(shared_ptr<ContactBook> ab, int r
                 payload += "<d:href>" + xmlEscape(href) + "</d:href>";
             }
 
-            auto abDoc = performXMLRequest(ab->url(), "REPORT",
+            auto abDoc = performXMLRequest(DAVService::Contacts, ab->url(), "REPORT",
                 "<c:addressbook-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\">"
                 "<d:prop><d:getetag /><c:address-data /></d:prop>" + payload + "</c:addressbook-multiget>");
 
@@ -1623,6 +1707,7 @@ void DAVWorker::runCalendars() {
         calendarHomeURL = calHost + calPrincipal;
     } else {
         if (!calendarsDiscoveryComplete) {
+            forgetCalendarsOfAnotherServer();
             try {
                 logger->info("Performing CalDAV calendar home-set discovery");
                 cachedCalendarHomeURL = resolveCalendarHomeURL();
@@ -1670,7 +1755,7 @@ void DAVWorker::runCalendars() {
 
     shared_ptr<DavXML> calendarSetDoc;
     try {
-        calendarSetDoc = performXMLRequest(calendarHomeURL, "PROPFIND", propfindQuery);
+        calendarSetDoc = performXMLRequest(DAVService::Calendar, calendarHomeURL, "PROPFIND", propfindQuery);
     } catch (SyncException & e) {
         // Handle servers that don't support CalDAV (return 404 Not Found, 405 Method Not Allowed,
         // or 406 Not Acceptable). Log the error and skip calendar sync rather than crashing.
@@ -1698,8 +1783,12 @@ void DAVWorker::runCalendars() {
     // Every response counts as listed, not only those passing the VEVENT filter: a 207 is
     // per-resource (RFC 4918 section 9.1), so an error propstat is not an unlisted calendar.
     // The home collection answers for itself too, and never counts.
-    const string homePath = normalizeHref(
+    string homePath = normalizeHref(
         calendarHomeURL.find("://") == string::npos ? "https://" + calendarHomeURL : calendarHomeURL);
+    const string homePrefix = normalizeHref(calPathPrefix);
+    if (homePrefix != "" && homePath.rfind(homePrefix + "/", 0) == 0) {
+        homePath = homePath.substr(homePrefix.size());   // the hrefs it is compared with lack it
+    }
     set<string> listedIds {};
     calendarSetDoc->evaluateXPath("//D:response", ([&](xmlNodePtr node) {
         auto path = calendarSetDoc->nodeContentAtXPath("./D:href/text()", node);
@@ -1855,7 +1944,7 @@ void DAVWorker::runCalendars() {
             // This fallback handles servers that don't support sync-collection (Robur, GMX),
             // return errors instead of graceful decline (Zimbra, Posteo), or have unreliable
             // implementations (Synology, DAViCal, Bedework, Nextcloud). See function comments.
-            string calURL = (path.find("://") != string::npos) ? path : replacePath(calendarHomeURL, path);
+            string calURL = (path.find("://") != string::npos) ? path : calendarURLForPath(calendarHomeURL, path);
             bool usedSyncToken = runForCalendarWithSyncToken(id, calURL, calendar);
             if (!usedSyncToken) {
                 runForCalendar(id, name, calURL);
@@ -1963,7 +2052,7 @@ void DAVWorker::runForCalendar(string calendarId, string name, string url) {
             "</c:filter>"
             "</c:calendar-query>";
 
-        auto eventEtagsDoc = performXMLRequest(url, "REPORT", query);
+        auto eventEtagsDoc = performXMLRequest(DAVService::Calendar, url, "REPORT", query);
 
         eventEtagsDoc->evaluateXPath("//D:response", ([&](xmlNodePtr node) {
             auto etag = eventEtagsDoc->nodeContentAtXPath(".//D:getetag/text()", node);
@@ -2025,7 +2114,7 @@ void DAVWorker::runForCalendar(string calendarId, string name, string url) {
         }
 
         // Fetch the data (rate limiting is now handled in performXMLRequest)
-        auto icsDoc = performXMLRequest(url, "REPORT", "<c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><d:getetag /><c:calendar-data /></d:prop>" + payload + "</c:calendar-multiget>");
+        auto icsDoc = performXMLRequest(DAVService::Calendar, url, "REPORT", "<c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><d:getetag /><c:calendar-data /></d:prop>" + payload + "</c:calendar-multiget>");
 
         // Parse outside the transaction, then store in a short one
         auto resources = resourcesIn(icsDoc, logger);
@@ -2102,7 +2191,7 @@ bool DAVWorker::runForCalendarWithSyncToken(string calendarId, string url, share
         bool http507Received = false;
         try {
             // RFC 6578 requires Depth: 0 for sync-collection
-            syncDoc = performXMLRequest(url, "REPORT", query, "0");
+            syncDoc = performXMLRequest(DAVService::Calendar, url, "REPORT", query, "0");
         } catch (SyncException & e) {
             // Check for HTTP 507 (Insufficient Storage) - some servers return this as HTTP status
             // instead of embedding it in the 207 Multi-Status response per RFC 6578
@@ -2238,7 +2327,7 @@ bool DAVWorker::runForCalendarWithSyncToken(string calendarId, string url, share
                 payload += "<d:href>" + xmlEscape(icsHref) + "</d:href>";
             }
 
-            auto icsDoc = performXMLRequest(url, "REPORT",
+            auto icsDoc = performXMLRequest(DAVService::Calendar, url, "REPORT",
                 "<c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
                 "<d:prop><d:getetag /><c:calendar-data /></d:prop>" + payload + "</c:calendar-multiget>");
 
@@ -2322,7 +2411,7 @@ bool DAVWorker::runForCalendarWithSyncToken(string calendarId, string url, share
         for (auto & icsHref : keptHrefs) {
             payload += "<d:href>" + xmlEscape(icsHref) + "</d:href>";
         }
-        auto icsDoc = performXMLRequest(url, "REPORT",
+        auto icsDoc = performXMLRequest(DAVService::Calendar, url, "REPORT",
             "<c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
             "<d:prop><d:getetag /><c:calendar-data /></d:prop>" + payload + "</c:calendar-multiget>");
         auto resources = resourcesIn(icsDoc, logger);
@@ -2353,7 +2442,17 @@ bool DAVWorker::runForCalendarWithSyncToken(string calendarId, string url, share
 // header with every request rather than waiting for a 401 challenge and parsing
 // WWW-Authenticate. This is more efficient (avoids an extra round-trip) and sidesteps
 // all server-specific header formatting quirks.
-const string DAVWorker::getAuthorizationHeader() {
+const string DAVWorker::getAuthorizationHeader(DAVService service) {
+    // A calendar login of its own (a NAS or Nextcloud apart from the mail host) is used for
+    // calendar requests only, and then the mail password never goes to the calendar server.
+    // Contacts keep the mail login.
+    if (service == DAVService::Calendar && account->caldavPassword() != "") {
+        string username = account->caldavUsername() != "" ? account->caldavUsername() : account->IMAPUsername();
+        string plain = username + ":" + account->caldavPassword();
+        string encoded = MailUtils::toBase64(plain.c_str(), strlen(plain.c_str()));
+        return "Authorization: Basic " + encoded;
+    }
+
     if (account->refreshToken() != "") {
         auto parts = SharedXOAuth2TokenManager()->partsForAccount(account);
         return "Authorization: Bearer " + parts.accessToken;
@@ -2364,7 +2463,7 @@ const string DAVWorker::getAuthorizationHeader() {
     return "Authorization: Basic " + encoded;
 }
 
-shared_ptr<DavXML> DAVWorker::performXMLRequest(string _url, string method, string payload, string depth) {
+shared_ptr<DavXML> DAVWorker::performXMLRequest(DAVService service, string _url, string method, string payload, string depth) {
     // Apply rate limiting delay before making request (RFC 6585/7231 compliance)
     applyRateLimitDelay();
 
@@ -2381,7 +2480,7 @@ shared_ptr<DavXML> DAVWorker::performXMLRequest(string _url, string method, stri
     // for detected Baikal servers (hostname containing "baikal").
 
     // Note: fetched before allocating requestData, because an OAuth token refresh can throw.
-    string authorization = getAuthorizationHeader();
+    string authorization = getAuthorizationHeader(service);
     CurlRequestData *requestData = new CurlRequestData();
     requestData->headers = curl_slist_append(requestData->headers, authorization.c_str());
     requestData->headers = curl_slist_append(requestData->headers, "Prefer: return-minimal");
@@ -2428,7 +2527,7 @@ string DAVWorker::performVCardRequest(string _url, string method, string vcard, 
     string url = _url.find("http") != 0 ? "https://" + _url : _url;
     
     // Note: fetched before allocating requestData, because an OAuth token refresh can throw.
-    string authorization = getAuthorizationHeader();
+    string authorization = getAuthorizationHeader(DAVService::Contacts);
     CurlRequestData *requestData = new CurlRequestData();
     requestData->headers = curl_slist_append(requestData->headers, authorization.c_str());
     requestData->headers = curl_slist_append(requestData->headers, "Content-Type: text/vcard; charset=utf-8");
@@ -2461,7 +2560,7 @@ string DAVWorker::performICSRequest(string _url, string method, string icsData, 
     string url = _url.find("http") != 0 ? "https://" + _url : _url;
 
     // Note: fetched before allocating requestData, because an OAuth token refresh can throw.
-    string authorization = getAuthorizationHeader();
+    string authorization = getAuthorizationHeader(DAVService::Calendar);
     CurlRequestData *requestData = new CurlRequestData();
     requestData->headers = curl_slist_append(requestData->headers, authorization.c_str());
     requestData->headers = curl_slist_append(requestData->headers, "Content-Type: text/calendar; charset=utf-8");
@@ -2496,7 +2595,7 @@ string DAVWorker::performICSRequest(string _url, string method, string icsData, 
 // Reads the resource at `href` and stores it in the rows of its UID, as a sync would. Returns
 // false when the server returned no copy of it.
 bool DAVWorker::storeServerCopy(const string & calendarId, const string & calendarUrl, const string & href) {
-    auto icsDoc = performXMLRequest(calendarUrl, "REPORT",
+    auto icsDoc = performXMLRequest(DAVService::Calendar, calendarUrl, "REPORT",
         "<c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
         "<d:prop><d:getetag /><c:calendar-data /></d:prop>"
         "<d:href>" + xmlEscape(href) + "</d:href>"
@@ -2647,7 +2746,7 @@ void DAVWorker::writeAndResyncEvent(shared_ptr<Event> event, const string & icsD
         href = hrefForNewEvent(calendar->path(), event);
     }
 
-    string fullUrl = replacePath(calendarUrl, href);
+    string fullUrl = calendarURLForPath(calendarUrl, href);
     if (existingEtag != baseEtag && !isOwnWrite(event, existingEtag)) {
         logger->info("- {} changed on the server since the edit was made (etag {}, now {})", href, baseEtag, existingEtag);
         throw SyncException("etag-conflict", "Event was modified by another client. Please refresh and try again.", false);
@@ -2747,7 +2846,7 @@ void DAVWorker::deleteEvent(shared_ptr<Event> event) {
     }
 
     string calendarUrl = resolvedCalendarURL(calendar->path());
-    string fullUrl = replacePath(calendarUrl, href);
+    string fullUrl = calendarURLForPath(calendarUrl, href);
 
     // 4. Perform DELETE request with If-Match header if we have an etag
     string existingEtag = event->etag();

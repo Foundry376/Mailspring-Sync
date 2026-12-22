@@ -1,0 +1,34 @@
+name: caldav-write-after-settings-change
+description: >
+  The calendar settings are cleared, and an event of the previous server's calendar is edited
+  before the first calendar pass. The edit's worker sees the change first: it removes the previous
+  server's calendars and refuses the edit, which never reaches either server.
+source: https://github.com/Foundry376/Mailspring-Sync/pull/217
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale, calendar_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass}}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+steps:
+  - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
+  # No wait for quiescence, so the edit comes well before the pass 15s after launch.
+  - restart: {settings: {caldav_url: null, caldav_username: null, caldav_password: null}, wait: false}
+  - client.task:
+      __cls: SyncbackEventTask
+      event_of: "uid-planning|"
+      ics_replace: [["SUMMARY:Planning", "SUMMARY:Planning moved"]]
+    as: edit
+  - wait: {task: edit}
+expect:
+  task_error: {edit: calendar-server-changed}
+  dav:
+    server: calendar
+    holds: {work: {planning.ics: {lacks: ["Planning moved"]}}}
+  calendars: {}
+  running: true
