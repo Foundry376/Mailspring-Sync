@@ -389,6 +389,17 @@ static void writeStreamCallback(CFWriteStreamRef stream, CFStreamEventType event
       //fprintf(stderr, "can accept\n");
       cfstream_data->writeSSLResult = 0;
       switch (cfstream_data->state) {
+        /* CFStream can report the write stream ready without ever sending it OpenCompleted. */
+        case STATE_WAIT_OPEN:
+          cfstream_data->writeResult = 0;
+          cfstream_data->writeOpenResult = 0;
+          cfstream_data->state = STATE_OPEN_WRITE_DONE;
+          break;
+        case STATE_OPEN_READ_DONE:
+          cfstream_data->writeResult = 0;
+          cfstream_data->writeOpenResult = 0;
+          cfstream_data->state = STATE_OPEN_READ_WRITE_DONE;
+          break;
         case STATE_WAIT_WRITE:
           writeDataToStream(s);
           cfstream_data->state = STATE_WRITE_DONE;
