@@ -20,6 +20,7 @@ class Personality:
     # Contacts have a DAV root and principal of their own, and each principal names only its own home.
     address_book_context: Optional[str] = None
     address_book_principal: str = ""
+    split_hosts: bool = False                  # each root on a host of its own, caldav.* and carddav.*
     web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
     forbidden_root: bool = False               # "/" is a website's, a 403 whatever the login
     sync_collection: bool = True               # RFC 6578
@@ -53,6 +54,12 @@ PERSONALITIES = {p.name: p for p in [
     # https://www.davx5.com/tested-with/synology
     # NEEDS-RECORDING: the .well-known redirects and that neither names the other's home are assumed.
     replace(RADICALE, name="synology", well_known="https://{host}/{service}/", context="/caldav/",
+            principal="/caldav/{user}/", calendar_home="/caldav/{user}/", address_book_context="/carddav/",
+            address_book_principal="/carddav/{user}/", address_book_home="/carddav/{user}/"),
+    # Calendars and contacts on two hosts, each a 404 for the other's .well-known and paths. Only the
+    # identity server names the pair, from DNS SRV records. Fastmail and iCloud do this.
+    # NEEDS-RECORDING: Fastmail's 404s were measured without a login; the paths are the baseline.
+    replace(RADICALE, name="split-hosts", split_hosts=True, well_known="https://{host}/{service}/", context="/caldav/",
             principal="/caldav/{user}/", calendar_home="/caldav/{user}/", address_book_context="/carddav/",
             address_book_principal="/carddav/{user}/", address_book_home="/carddav/{user}/"),
     # A server that doesn't know it is behind a TLS-terminating proxy builds http:// redirects.

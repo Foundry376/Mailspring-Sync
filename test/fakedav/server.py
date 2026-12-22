@@ -141,11 +141,16 @@ class FakeDavServer:
 
     def respond(self, method: str, path: str, headers: dict, body: str = "") -> Response:
         """`headers` has lower-case names. `path` is as requested, percent-encoded."""
+        host = headers.get("host", self.host)
         with self.store.lock:
+            if self.personality.split_hosts:
+                service = host.partition(".")[0]
+                if not path.startswith((f"/.well-known/{service}", f"/{service}/")):
+                    return Response(404)
             if path.startswith("/.well-known/"):
                 if self.personality.well_known is None:
                     return Response(404)
-                target = self.personality.well_known.format(host=self.host, service=path.rsplit("/", 1)[-1])
+                target = self.personality.well_known.format(host=host, service=path.rsplit("/", 1)[-1])
                 return Response(301, headers={"Location": target})
             if path == "/" and self.personality.web_ui:
                 return Response(302, headers={"Location": self.personality.web_ui})
@@ -426,8 +431,15 @@ class _IdentityHandler(_Handler):
     """Stands in for the Mailspring identity server, which names an account's DAV hosts."""
 
     def do_POST(self):
-        self._body()
+        asked = json.loads(self._body())
         if self.path != "/api/resolve-dav-hosts":
             return self._reply(Response(404))
-        host = self.server.dav.host
-        return self._reply(Response(200, json.dumps({"caldavHost": host, "carddavHost": host})))
+        dav = self.server.dav
+        hosts = {"caldavHost": dav.host, "carddavHost": dav.host}
+        if dav.personality.split_hosts:
+            # For a server the user entered, the engine sends its domain and never its name. Production
+            # answers the domain itself when it knows no host.
+            known = asked["imapHost"] == asked["domain"]
+            hosts = {f"{service}Host": f"{service}.provider.test:{dav.port}" if known else asked["domain"]
+                     for service in ("caldav", "carddav")}
+        return self._reply(Response(200, json.dumps(hosts)))

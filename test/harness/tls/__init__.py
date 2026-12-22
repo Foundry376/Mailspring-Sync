@@ -17,7 +17,7 @@ MAKE_LOCAL_CA = HERE.parents[1] / "certificates" / "make_local_ca.sh"
 
 @dataclass
 class LocalTLS:
-    server_context: ssl.SSLContext   # a certificate for 127.0.0.1 and mailspring-test.invalid
+    server_context: ssl.SSLContext   # a certificate for 127.0.0.1 and the names in make_local_ca.sh
     engine_env: dict                 # makes the engine trust it
 
 

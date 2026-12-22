@@ -3,6 +3,9 @@
  store. Preloaded into the engine (LD_PRELOAD / DYLD_INSERT_LIBRARIES) by harness/tls. Certificate
  chains, hostnames and, on macOS, the engine's SecTrust check are all still evaluated.
 
+ It also has every host name answered by the fakes on 127.0.0.1, so a scenario can use names that
+ don't resolve, and none reaches the network.
+
  The libcurl calls are declared here so that building this needs no libcurl headers.
 */
 #define _GNU_SOURCE   // RTLD_NEXT
@@ -10,6 +13,8 @@
 #include <string.h>
 
 #define CURLOPT_CAINFO 10065
+#define CURLOPT_CONNECT_TO 10243
+static struct curl_slist { char * data; struct curl_slist * next; } to_the_fakes = {"::127.0.0.1:", NULL};
 typedef int (*setopt_fn)(void *, int, ...);
 typedef int (*perform_fn)(void *);
 
@@ -25,6 +30,7 @@ extern int curl_easy_perform(void *);
 
 static int perform_trusting_test_ca(void * handle) {
     curl_easy_setopt(handle, CURLOPT_CAINFO, getenv("HARNESS_CA_PEM"));
+    curl_easy_setopt(handle, CURLOPT_CONNECT_TO, &to_the_fakes);
     return curl_easy_perform(handle);
 }
 INTERPOSE(perform_trusting_test_ca, curl_easy_perform);
@@ -60,6 +66,7 @@ int curl_easy_perform(void * handle) {
     setopt_fn setopt = (setopt_fn)dlsym(RTLD_NEXT, "curl_easy_setopt");
     perform_fn perform = (perform_fn)dlsym(RTLD_NEXT, "curl_easy_perform");
     setopt(handle, CURLOPT_CAINFO, getenv("HARNESS_CA_PEM"));
+    setopt(handle, CURLOPT_CONNECT_TO, &to_the_fakes);
     return perform(handle);
 }
 #endif

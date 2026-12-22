@@ -278,7 +278,9 @@ address_books:
 An event or card may also be its whole iCalendar or vCard text.
 
 `dav_url: "https://{host}/path/"` on the entry sets the account's own DAV address, which the engine
-uses instead of asking the identity server; `{host}` is the fake's host and port.
+uses instead of asking the identity server; `{host}` is the fake's host and port. Any other host
+name reaches the fake too, with `{port}`, if its certificate has the name
+(`certificates/make_local_ca.sh`), as `split-hosts` needs.
 `dav_calendar: false` sets the account's `dav_calendar`, so calendars keep discovery and the mail
 login.
 

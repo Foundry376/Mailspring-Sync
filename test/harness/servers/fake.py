@@ -103,7 +103,7 @@ class FakeServer(Server):
         if dav and graph:
             raise ValueError("`dav` and `graph` each stand in for the identity server; use one")
         self.dav = FakeDavServer(dav, self.username, self.password, local_tls().server_context) if dav else None
-        # The account's own `dav_url` setting; {host} is the DAV server.
+        # The account's own `dav_url` setting; {host} is the DAV server, {port} its port alone.
         self.dav_url = dav_url
         # The account's `dav_calendar`: false is the client's unticked Calendar box.
         self.dav_calendar = dav_calendar
@@ -173,7 +173,7 @@ class FakeServer(Server):
             if self.graph_shared_mailbox_owner:
                 kw["extra_settings"]["smtp_username"] = self.graph_shared_mailbox_owner
         if self.dav_url:
-            kw["extra_settings"] = {"dav_url": self.dav_url.format(host=self.dav.host)}
+            kw["extra_settings"] = {"dav_url": self.dav_url.format(host=self.dav.host, port=self.dav.port)}
         if self.separate_dav:
             username, password = self.separate_dav_login
             kw["extra_settings"] = {

@@ -369,6 +369,23 @@ static string hostOfHTTPSURL(const string & url) {
     return url.substr(strlen("https://"), pathStart == string::npos ? string::npos : pathStart - strlen("https://"));
 }
 
+// The domain a host is in: example.com for caldav.example.com, and for example.com itself. "" for
+// an IP address or a bare name, which are in none.
+static string domainOfHost(const string & hostAndPort) {
+    const string host = lowercased(hostAndPort.substr(0, hostAndPort.find(':')));
+    size_t firstDot = host.find('.');
+    if (firstDot == string::npos || host.find_first_not_of("0123456789.") == string::npos) {
+        return "";
+    }
+    return host.find('.', firstDot + 1) == string::npos ? host : host.substr(firstDot + 1);
+}
+
+static bool isHostInDomain(const string & hostAndPort, const string & domain) {
+    const string host = lowercased(hostAndPort.substr(0, hostAndPort.find(':')));
+    const string suffix = "." + domain;
+    return host.size() > suffix.size() && host.compare(host.size() - suffix.size(), string::npos, suffix) == 0;
+}
+
 // Where https://host/.well-known/<service> redirects, or "". Never over cleartext (RFC 6764 section 6:
 // "clients MUST first attempt an HTTP connection with TLS"): the next request carries the account's
 // password, and a cleartext answer, or an http:// target, would let anyone on the path choose where.
@@ -462,6 +479,18 @@ static const DiscoveryTerms ContactsDiscovery = {
     "<B:directory-gateway xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/></A:prop></A:propfind>",
     "skipping contact sync",
 };
+
+// The host the identity server names for the service, from its provider table or DNS SRV records, or
+// `domain` itself when it knows none. SRV goes through a server API so that this C++ does no DNS
+// lookups: on Windows they're a pain, and on Linux they bind the binary to one glibc version.
+static string davHostForDomain(const DiscoveryTerms & terms, const string & domain, const string & imapHost) {
+    json payload = {{"domain", domain}, {"imapHost", imapHost}};
+    json result = PerformJSONRequest(
+        CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str())
+    );
+    string key = string(terms.wellKnown) + "Host";
+    return result.count(key) ? result[key].get<string>() : "";
+}
 
 // Rate limiting constants (RFC 6585/7231 compliance)
 static const int MAX_BACKOFF_MS = 60000;  // 1 minute max backoff
@@ -882,8 +911,7 @@ void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
 
 /*
  Discovers a service's home set (RFC 4791 section 6.2.1, RFC 6352 section 7.1.1) on the server the
- user entered, or else the one the identity server names: at the address entered, then through
- .well-known or the "/" guess (RFC 6764 section 6).
+ user entered, or else on the host the identity server names for the account.
  Returns its URL, or "" when the service isn't there. Throws SyncException on transient errors;
  the caller handles. `principalAnswer` gets the principal's PROPFIND answer, which names more than
  the home set: contacts read their directory gateways from it.
@@ -891,54 +919,93 @@ void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
 string DAVWorker::resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * principalAnswer) {
     const bool calendars = service == DAVService::Calendar;
     const DiscoveryTerms & terms = calendars ? CalendarDiscovery : ContactsDiscovery;
-    string host = "";
-    string missing = "";
     string configured = (calendars ? account->DAVCalendar() : account->DAVContacts()) ? account->DAVURL() : "";
+    string missing = "";
+    string homeSetURL = "";
 
     if (configured != "") {
-        // The user's own answer replaces the identity server's.
         string url = enteredHTTPSURL(configured);
         if (url == "") {
             logger->warn("{}: the configured server {} is not https, {}", terms.protocol, configured, terms.skipping);
             return "";
         }
-        host = hostOfHTTPSURL(url);
-        size_t pathStart = url.find("/", strlen("https://"));
-        if (pathStart != string::npos && pathStart + 1 < url.size()) {
-            // The address may be the other service's, on a host that serves the two apart (Synology's
-            // /caldav/ and /carddav/), so when it names no home set the host is asked. Not when it
-            // refuses the login, which the user has to hear about.
-            try {
-                string homeSetURL = homeSetURLFromRoot(service, url, false, missing, principalAnswer);
-                if (homeSetURL != "") {
-                    return homeSetURL;
-                }
-            } catch (SyncException & e) {
-                if (!answeredNotThere(e) && !answeredWithRedirect(e)) {
-                    throw;
-                }
-                missing = e.key;
-            }
-            logger->info("{}: nothing at {} ({}), trying .well-known/{}", terms.protocol, url, missing, terms.wellKnown);
-        }
+        homeSetURL = homeSetURLOnEnteredServer(service, url, missing, principalAnswer);
     } else {
-        // DNS SRV records, looked up through a server API so that this C++ does no DNS lookups: on
-        // Windows they're a pain, and on Linux they bind the binary to one glibc version.
         string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
-        string imapHost = account->IMAPHost();
-        json payload = {{"domain", domain}, {"imapHost", imapHost}};
-        json result = PerformJSONRequest(
-            CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str())
-        );
-        string key = string(terms.wellKnown) + "Host";
-        if (result.count(key)) {
-            host = result[key].get<string>();
+        string host = davHostForDomain(terms, domain, account->IMAPHost());
+        if (host == "") {
+            return "";
         }
+        homeSetURL = homeSetURLOnHost(service, host, false, missing, principalAnswer);
     }
-    if (host == "") {
-        return "";
+    if (homeSetURL == "") {
+        logger->info("{}: {}, {}", terms.protocol, missing, terms.skipping);
+    }
+    return homeSetURL;
+}
+
+/*
+ The home set at the address the user entered, elsewhere on its host, or on the host the identity
+ server names in the same domain. "" with what was `missing` when none has it. A refused login ends
+ the search, so the user hears about it.
+*/
+string DAVWorker::homeSetURLOnEnteredServer(DAVService service, const string & url, string & missing, shared_ptr<DavXML> * principalAnswer) {
+    const DiscoveryTerms & terms = service == DAVService::Calendar ? CalendarDiscovery : ContactsDiscovery;
+    const string host = hostOfHTTPSURL(url);
+    string homeSetURL = "";
+
+    size_t pathStart = url.find("/", strlen("https://"));
+    const bool hasPath = pathStart != string::npos && pathStart + 1 < url.size();
+    if (hasPath) {
+        // The address may be the other service's, on a host that serves the two apart (Synology's
+        // /caldav/ and /carddav/).
+        try {
+            homeSetURL = homeSetURLFromRoot(service, url, false, missing, principalAnswer);
+            if (homeSetURL != "") {
+                return homeSetURL;
+            }
+        } catch (SyncException & e) {
+            if (!answeredNotThere(e) && !answeredWithRedirect(e)) {
+                throw;
+            }
+            missing = e.key;
+        }
+        logger->info("{}: nothing at {} ({}), trying .well-known/{}", terms.protocol, url, missing, terms.wellKnown);
     }
 
+    try {
+        homeSetURL = homeSetURLOnHost(service, host, hasPath, missing, principalAnswer);
+        if (homeSetURL != "") {
+            return homeSetURL;
+        }
+    } catch (SyncException & e) {
+        if (!answeredNotThere(e)) {
+            throw;
+        }
+        missing = e.key;
+    }
+
+    // iCloud and Fastmail serve calendars and contacts on two hosts that don't mention each other.
+    // The login goes to the host named, so only one in the domain of the host entered will do.
+    const string domain = domainOfHost(host);
+    if (domain == "") {
+        return "";
+    }
+    const string named = davHostForDomain(terms, domain, domain);
+    if (named == host || !isHostInDomain(named, domain)) {
+        return "";
+    }
+    logger->info("{}: nothing at {} ({}), trying {}", terms.protocol, host, missing, named);
+    return homeSetURLOnHost(service, named, false, missing, principalAnswer);
+}
+
+/*
+ The home set `host` names through .well-known or, failing that, the "/" guess (RFC 6764 section 6);
+ "" with what was `missing` when it names none. `nothingAtEnteredAddress`: the user entered another
+ address on this host, and nothing was there.
+*/
+string DAVWorker::homeSetURLOnHost(DAVService service, const string & host, bool nothingAtEnteredAddress, string & missing, shared_ptr<DavXML> * principalAnswer) {
+    const DiscoveryTerms & terms = service == DAVService::Calendar ? CalendarDiscovery : ContactsDiscovery;
     long wellKnownStatus = 0;
     bool rootIsGuess = false;
     string root = wellKnownContextURL(logger, host, terms.wellKnown, &wellKnownStatus);
@@ -948,10 +1015,8 @@ string DAVWorker::resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * pri
         rootIsGuess = true;
     }
 
-    const bool nothingAtEnteredAddress = missing != "";
-    string homeSetURL = "";
     try {
-        homeSetURL = homeSetURLFromRoot(service, root, rootIsGuess && wellKnownAnswered(wellKnownStatus), missing, principalAnswer);
+        return homeSetURLFromRoot(service, root, rootIsGuess && wellKnownAnswered(wellKnownStatus), missing, principalAnswer);
     } catch (SyncException & e) {
         // With nothing at the entered address, "/" is a website's, and its 401 or 403 says nothing
         // about the DAV login.
@@ -959,11 +1024,8 @@ string DAVWorker::resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * pri
             throw;
         }
         missing = root + " refuses the request and nothing names a service there";
+        return "";
     }
-    if (homeSetURL == "") {
-        logger->info("{}: {}, {}", terms.protocol, missing, terms.skipping);
-    }
-    return homeSetURL;
 }
 
 /*
