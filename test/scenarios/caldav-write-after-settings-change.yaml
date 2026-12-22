@@ -7,7 +7,7 @@ source: https://github.com/Foundry376/Mailspring-Sync/pull/217
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
 servers:
-  - {fake: dovecot, dav: radicale, calendar_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass}}
+  - {fake: dovecot, dav: radicale, separate_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass}}
 mailboxes:
   INBOX: {messages: 1}
 calendars:

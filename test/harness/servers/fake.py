@@ -50,7 +50,7 @@ class FakeServer(Server):
                  graph_contact_folders: Optional[list] = None, graph_contacts: Optional[list] = None,
                  graph_contacts_consented: bool = True, graph_contacts_page_size: int = 0,
                  dav: Optional[str] = None, dav_url: Optional[str] = None,
-                 calendar_dav: Optional[dict] = None, dav_calendar: Optional[bool] = None, **kw):
+                 separate_dav: Optional[dict] = None, dav_calendar: Optional[bool] = None, **kw):
         self.personality_name = personality
         self.imap = FakeImapServer(personality, log_path=log_path, credentials=(self.username, self.password), **kw)
         self.gmail = self.imap.personality.gmail
@@ -107,23 +107,23 @@ class FakeServer(Server):
         self.dav_url = dav_url
         # The account's `dav_calendar`: false is the client's unticked Calendar box.
         self.dav_calendar = dav_calendar
-        # `calendar_dav: {personality, username, password}` is a calendar server of its own, apart
+        # `separate_dav: {personality, username, password}` is a calendar server of its own, apart
         # from the mail host, that accepts only that login: the account gets its address as
         # `dav_url` and the login as `dav_username` and `dav_password`. A missing username
         # is the mail username, which the account then leaves out. It holds the scenario's
         # `calendars`; `dav` keeps the address books.
-        self.calendar_dav = None
-        self.calendar_login = None
-        if calendar_dav:
+        self.separate_dav = None
+        self.separate_dav_login = None
+        if separate_dav:
             if not dav:
-                raise ValueError("`calendar_dav` needs `dav`, which stands in for the identity server")
-            login = (calendar_dav.get("username"), calendar_dav["password"])
+                raise ValueError("`separate_dav` needs `dav`, which stands in for the identity server")
+            login = (separate_dav.get("username"), separate_dav["password"])
             # `self_signed: true` serves a certificate the engine doesn't trust.
-            context = untrusted_server_context() if calendar_dav.get("self_signed") else local_tls().server_context
-            self.calendar_dav = FakeDavServer(calendar_dav.get("personality", "radicale"), login[0] or self.username,
+            context = untrusted_server_context() if separate_dav.get("self_signed") else local_tls().server_context
+            self.separate_dav = FakeDavServer(separate_dav.get("personality", "radicale"), login[0] or self.username,
                                               login[1], context)
             # `entered_password:` is what the account holds instead, a mistyped one.
-            self.calendar_login = (login[0], calendar_dav.get("entered_password", login[1]))
+            self.separate_dav_login = (login[0], separate_dav.get("entered_password", login[1]))
 
     def start(self):
         self.imap.start()
@@ -134,8 +134,8 @@ class FakeServer(Server):
             self.graph.start()
         if self.dav:
             self.dav.start()
-        if self.calendar_dav:
-            self.calendar_dav.start()
+        if self.separate_dav:
+            self.separate_dav.start()
         return self
 
     def stop(self):
@@ -146,8 +146,8 @@ class FakeServer(Server):
             self.graph.stop()
         if self.dav:
             self.dav.stop()
-        if self.calendar_dav:
-            self.calendar_dav.stop()
+        if self.separate_dav:
+            self.separate_dav.stop()
 
     def account_kwargs(self) -> dict:
         kw = super().account_kwargs()
@@ -167,11 +167,11 @@ class FakeServer(Server):
                 kw["extra_settings"]["smtp_username"] = self.graph_shared_mailbox_owner
         if self.dav_url:
             kw["extra_settings"] = {"dav_url": self.dav_url.format(host=self.dav.host)}
-        if self.calendar_dav:
-            username, password = self.calendar_login
+        if self.separate_dav:
+            username, password = self.separate_dav_login
             kw["extra_settings"] = {
                 **kw.get("extra_settings", {}),
-                "dav_url": self.calendar_dav.host,
+                "dav_url": self.separate_dav.host,
                 "dav_password": password,
                 **({"dav_username": username} if username else {}),
             }

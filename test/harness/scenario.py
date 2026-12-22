@@ -280,8 +280,8 @@ class ScenarioRun:
         if self.work.exists():
             if getattr(self.server, "dav", None):
                 (self.work / "dav.log").write_text(self.server.dav.transcript())
-            if getattr(self.server, "calendar_dav", None):
-                (self.work / "calendar-dav.log").write_text(self.server.calendar_dav.transcript())
+            if getattr(self.server, "separate_dav", None):
+                (self.work / "separate-dav.log").write_text(self.server.separate_dav.transcript())
             (self.work / "report.txt").write_text("\n".join(self.report) + "\n")
         if not self.keep and not self.failures and not self.xfails and self.work.exists():
             shutil.rmtree(self.work, ignore_errors=True)
@@ -336,7 +336,7 @@ class ScenarioRun:
         names itself in every one (a missing User-Agent gets IPs banned by some hosts), and never sends
         the mail password to a calendar server that has a login of its own."""
         problems = []
-        for dav in filter(None, [getattr(self.server, "dav", None), getattr(self.server, "calendar_dav", None)]):
+        for dav in filter(None, [getattr(self.server, "dav", None), getattr(self.server, "separate_dav", None)]):
             cleartext = [r for r in dav.requests if r.scheme == "http"]
             if cleartext:
                 problems.append(f"{len(cleartext)} cleartext DAV requests, {sum(r.authorized for r in cleartext)} with the "
@@ -348,8 +348,8 @@ class ScenarioRun:
             if self.failures and dav.tls_failures:
                 problems.append(f"TLS handshakes failed ({dav.tls_failures[0]}): the engine does not trust the test CA. "
                                 "macOS ignores harness/tls's preload for a binary signed with the hardened runtime.")
-        calendar_dav = getattr(self.server, "calendar_dav", None)
-        if calendar_dav and self.server.password in calendar_dav.passwords_sent():
+        separate_dav = getattr(self.server, "separate_dav", None)
+        if separate_dav and self.server.password in separate_dav.passwords_sent():
             problems.append("the mail password was sent to the calendar server, which has a login of its own")
         return problems
 
@@ -647,9 +647,9 @@ class ScenarioRun:
 
     def _dav(self, kind: str = ""):
         """The DAV server holding `kind` ("calendar" or "address_book"): calendars are on
-        `calendar_dav` when the server entry has one."""
-        if kind == "calendar" and getattr(self.server, "calendar_dav", None):
-            return self.server.calendar_dav
+        `separate_dav` when the server entry has one."""
+        if kind == "calendar" and getattr(self.server, "separate_dav", None):
+            return self.server.separate_dav
         dav = getattr(self.server, "dav", None)
         if dav is None:
             raise ScenarioFailure("this scenario needs a DAV server: add `dav: radicale` to the server entry")
@@ -664,9 +664,9 @@ class ScenarioRun:
             self._dav(arg.get("kind", "")).set_password(arg["password"])
             return
         store = self._dav().store
-        calendar_dav = getattr(self.server, "calendar_dav", None)
-        if calendar_dav and arg.get("collection") in calendar_dav.store.collections:
-            store = calendar_dav.store
+        separate_dav = getattr(self.server, "separate_dav", None)
+        if separate_dav and arg.get("collection") in separate_dav.store.collections:
+            store = separate_dav.store
         with store.lock:
             if op == "put":   # {collection, resource, data: text, or the arguments of event_ics / vcard}
                 collection = store.collections[arg["collection"]]
