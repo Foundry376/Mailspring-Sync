@@ -16,6 +16,13 @@
 #include "mailmime_types.h"
 #include "mmapstring.h"
 
+/*
+  Decoding rescans the list for each section, so a longer list is left as it was parsed: a
+  message with thousands of parameters would stall the parser. Section numbers have the same
+  limit, which also keeps them from overflowing.
+*/
+#define RFC2231_MAX_PARAMETERS 200
+
 struct rfc2231_name {
   char * base;
   int section;
@@ -131,6 +138,8 @@ static int rfc2231_name_parse(const char * name, struct rfc2231_name * info)
   section = 0;
   while (isdigit((unsigned char) * p)) {
     section = section * 10 + (* p - '0');
+    if (section >= RFC2231_MAX_PARAMETERS)
+      return MAILIMF_NO_ERROR;
     p ++;
   }
 
@@ -454,6 +463,9 @@ int mailmime_rfc2231_normalize_parameters(clist * parameters)
   clistiter * cur;
   clistiter * next;
   int res;
+
+  if (clist_count(parameters) > RFC2231_MAX_PARAMETERS)
+    return MAILIMF_NO_ERROR;
 
   seen = clist_new();
   if (seen == NULL)
