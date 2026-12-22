@@ -102,6 +102,7 @@ Steps:
 | `server.flags: {..., per_message: true}` | one STORE per UID, so HIGHESTMODSEQ advances once per message - how a modseq gap larger than one grows on a real server (used by `modseq-truncation`) |
 | `client.task: {__cls: ChangeFolderTask, messages: {mailbox, uids}, folder: Archive}` | `Actions.queueTask` on stdin; `messages` resolve to engine ids (`{mailbox, uids}`, or `{header_message_ids: [...]}` for rows without a server placement such as a local draft), `threads: {mailbox, uids}` to their `threadIds`, `folder`/`labelsTo*` to Folder JSON, `sourceFolders: [paths]` to `sourceFolderIds` |
 | `client.task: {__cls: SyncbackEventTask, event_of: "icsuid\|rid", ics_replace: [[from, to]]}` | an edit of that Event row as the client sends it, each `from` (found exactly once) replaced in its ICS; `event_like: label` edits the event an earlier task sent instead, as Undo sends its snapshot; `calendar_of: name` makes `event` a new event on that calendar; `events_of: ["icsuid\|rid"]` gives a `DestroyEventTask` its rows (`graph-calendar-event-*`) |
+| `client.task: {__cls: SyncbackContactTask, card_of: id, vcf_replace: [[from, to]]}` | the same for an address-book Contact row and its vCard; `cards_of: [id]` gives a `DestroyContactTask` its rows (`carddav-contact-write`) |
 | `client.undo_task: {of: label}` | queue the undo of a completed task from its stored data, as `UndoRedoStore` does: for a `ChangeFolderTask` the engine-written `undoPlacements` become `restorePlacements` and the original destination its `sourceFolderIds` |
 | `client.need_bodies`, `client.wake`, `client.sync_calendar` | the other stdin commands (`sync_calendar` runs a calendar pass now, as the calendar's refresh does) |
 | `client.close_stdin: {}` | close stdin without a signal, as a client that exits or crashes leaves mailsync orphaned (`orphaned-by-client`) |
@@ -317,7 +318,7 @@ doesn't trust, and `entered_password:` puts that password in the account instead
   probe there before relying on new behaviour in the fake.
 - Each run's `dav.log` lists every request the engine made.
 
-Not covered yet: a sync-collection answered with an HTTP 507, 429 / 503 with Retry-After, contact writes,
+Not covered yet: a sync-collection answered with an HTTP 507, 429 / 503 with Retry-After, new contacts,
 the Google-only paths, percent-encoded and absolute hrefs, and real servers as kinds of their own
 (Cyrus, already in `servers/`, also serves CalDAV and CardDAV).
 

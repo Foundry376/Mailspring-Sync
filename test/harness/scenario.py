@@ -707,11 +707,26 @@ class ScenarioRun:
         return self._edited_event(by_key[key], replacements, f"event {key}'s")
 
     def _edited_event(self, event: dict, replacements: list, whose: str) -> dict:
-        for old, new in replacements:
-            if event["ics"].count(old) != 1:
-                raise ScenarioFailure(f"{old!r} is in {whose} ICS {event['ics'].count(old)} times, not once")
-            event["ics"] = event["ics"].replace(old, new)
+        event["ics"] = self._replaced_once(event["ics"], replacements, f"{whose} ICS")
         return event
+
+    @staticmethod
+    def _replaced_once(text: str, replacements: list, whose: str) -> str:
+        for old, new in replacements:
+            if text.count(old) != 1:
+                raise ScenarioFailure(f"{old!r} is in {whose} {text.count(old)} times, not once")
+            text = text.replace(old, new)
+        return text
+
+    def _card_json(self, contact_id: str, replacements: list) -> dict:
+        """The address-book Contact row `contact_id`, its vCard with each [from, to] replaced once."""
+        with self.ms.db() as c:
+            row = c.execute("SELECT data FROM Contact WHERE source = 'carddav' AND id = ?", (contact_id,)).fetchone()
+        if row is None:
+            raise ScenarioFailure(f"no address-book contact {contact_id!r}")
+        contact = json.loads(row[0])
+        contact["info"]["vcf"] = self._replaced_once(contact["info"]["vcf"], replacements, f"contact {contact_id}'s vCard")
+        return contact
 
     def _graph_contact_json(self, graph_id: str, info_set: dict) -> dict:
         """The Contact row Graph id `graph_id` is stored in, as the client sends it: `info_set`
@@ -776,6 +791,10 @@ class ScenarioRun:
                 task["contact"] = self._graph_contact_json(task.pop("contact_of"), task.pop("info_set", {}))
             if "contacts_of" in task:   # DestroyContactTask's rows
                 task["contacts"] = [self._graph_contact_json(graph_id, {}) for graph_id in task.pop("contacts_of")]
+            if "card_of" in task:   # that address-book contact's row as the client sends it, its vCard edited
+                task["contact"] = self._card_json(task.pop("card_of"), task.pop("vcf_replace", []))
+            if "cards_of" in task:   # DestroyContactTask's rows
+                task["contacts"] = [self._card_json(contact_id, []) for contact_id in task.pop("cards_of")]
             if isinstance(task.get("contact"), dict) and "id" not in task["contact"]:   # a new contact
                 task["contact"] = {"__cls": "Contact", "aid": self.ms.account["id"], "v": 0, **task["contact"]}
             if "events_of" in task:   # DestroyEventTask's rows

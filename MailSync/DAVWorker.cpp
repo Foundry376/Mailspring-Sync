@@ -430,6 +430,13 @@ static string urlForHref(const string & prefix, const string & baseURL, const st
     return replacePath(baseURL, prefix + (path.find("/") == 0 ? path : "/" + path));
 }
 
+// The URL for a card's href. A contact task's worker hasn't run discovery, so the prefix comes from
+// the address book's saved URL, which has it, and the card's folder, which doesn't.
+static string urlForCard(const string & bookURL, const string & href) {
+    const string folder = href.substr(0, href.find_last_of('/') + 1);
+    return urlForHref(unreportedPathPrefix(bookURL, folder), bookURL, href);
+}
+
 // What discovery calls each service's parts, and how its log lines name them.
 struct DiscoveryTerms {
     const char * protocol;
@@ -795,7 +802,7 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
         abSetContentsDoc->evaluateXPath(".//D:resourcetype/carddav:directory", ([&](xmlNodePtr) { hasDirectoryType = true; }), node);
 
         AddressBookListing book;
-        book.url = (abHREF.find("://") == string::npos) ? replacePath(abSetURL, abHREF) : abHREF;
+        book.url = (abHREF.find("://") == string::npos) ? urlForHref(cardPathPrefix, abSetURL, abHREF) : abHREF;
         book.displayName = abSetContentsDoc->nodeContentAtXPath(".//D:displayname/text()", node);
         book.ctag = abSetContentsDoc->nodeContentAtXPath(".//cs:getctag/text()", node);
         book.markedDefault = (path == defaultPath) || (lowercased(lastSegment) == "default");
@@ -1086,7 +1093,7 @@ void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
 
     } else {
         try {
-        performVCardRequest(replacePath(ab->url(), href), "PUT", vcf, contact->etag());
+        performVCardRequest(urlForCard(ab->url(), href), "PUT", vcf, contact->etag());
         } catch (SyncException & e) {
             if (e.key.find("403") != string::npos) {
                 // silently continue so our "Bad" vcard is immediately reverted below.
@@ -1153,7 +1160,7 @@ void DAVWorker::deleteContact(shared_ptr<Contact> contact) {
        return;
     }
     
-    performVCardRequest(replacePath(ab->url(), href), "DELETE", "", contact->etag());
+    performVCardRequest(urlForCard(ab->url(), href), "DELETE", "", contact->etag());
     store->remove(contact.get());
 }
 

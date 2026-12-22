@@ -129,10 +129,12 @@ class FakeDavServer:
         return None, ""
 
     def truth(self, kind: str) -> dict:
-        """{collection path: {resource path: etag}}, what the engine's rows should say. A calendar
-        without VEVENTs, such as a task list, is not one the engine stores."""
+        """{collection path: {resource path: etag}}, what the engine's rows should say: a ContactBook
+        keeps its URL, `mount` included, a Calendar the server's href. A calendar without VEVENTs,
+        such as a task list, is not one the engine stores."""
+        mount = self.personality.mount if kind == "address_book" else ""
         with self.store.lock:
-            return {self.collection_path(c): {self.resource_path(c, n): r.etag for n, r in c.resources.items()}
+            return {mount + self.collection_path(c): {self.resource_path(c, n): r.etag for n, r in c.resources.items()}
                     for c in self.store.of_kind(kind) if kind != "calendar" or "VEVENT" in c.components}
 
     # -- the DAV server
