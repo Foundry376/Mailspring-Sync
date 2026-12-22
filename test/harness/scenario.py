@@ -1390,8 +1390,6 @@ class ScenarioRun:
     def expect_test_auth(self, arg: dict) -> list:
         """Run `--mode test` (the client's account-add check) and compare its JSON: `error` (the
         error code, or null), `error_service`, and `log` / `log_absent` regexes on its log."""
-        # On macOS CI the check's IMAP connect has gone unanswered until mailcore's 30 s timeout;
-        # whether the fake accepted a connection meanwhile tells the server's side from the engine's.
         imap = getattr(self.server, "imap", None)
         accepted = len(imap.sessions) if imap else 0
         started = time.monotonic()
