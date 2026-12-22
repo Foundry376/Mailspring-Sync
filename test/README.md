@@ -455,6 +455,7 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-settings-not-remembered | an account synced before calendar settings were remembered keeps its calendars | fake +dav |
 | caldav-connect-check (+ -login-refused, -self-signed, -not-found) | `--mode test` checks a calendar server entered in the settings, before SMTP sends its test email: passes, or fails for the calendar (SMTP not tried) with `ErrorAuthentication`, `ErrorCalendarCertificate` or `ErrorCalendarNotFound` | fake +smtp +dav (×2) |
 | caldav-server-login-refused | a mistyped calendar password (401) removes nothing and stops only calendar sync, whose passes and refreshes don't try it again; contacts go on; the right one resumes sync | fake +dav ×2 |
+| caldav-refresh-login-refused | a refresh before the first pass gets the 401: it marks the login refused, so later refreshes and the pass skip calendars; contacts go on | fake +dav ×2 |
 | caldav-discovered-login-refused | the mail host's DAV server refuses the mail login: calendar and contact sync both stop, and nothing is removed | fake +dav |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |

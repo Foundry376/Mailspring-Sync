@@ -383,6 +383,19 @@ static bool isAuthenticationFailure(const SyncException & ex) {
            ex.debuginfo.find("invalid_grant") != string::npos;
 }
 
+// Calendar passes and refreshes both call this when runCalendars() throws. True, with
+// calendarLoginRefused set, when the failure is a calendar server the user entered refusing its
+// login; the caller then stops there. Anything else is the caller's to handle.
+static bool noteCalendarLoginRefused(const SyncException & ex, shared_ptr<Account> account) {
+    if (!isAuthenticationFailure(ex) || (account->caldavURL() == "" && account->caldavPassword() == "")) {
+        return false;
+    }
+    if (!calendarLoginRefused.exchange(true)) {
+        spdlog::get("logger")->info("Stopping calendar sync - the calendar server refused its login.");
+    }
+    return true;
+}
+
 void runCalContactsSyncWorker() {
     // wait a few seconds before launching calendar / contact sync. This gives
     // mailsync a minute to kick off and avoids database locking caused by many
@@ -424,13 +437,10 @@ void runCalContactsSyncWorker() {
                 } catch (SyncException & ex) {
                     // Contacts use neither a calendar server nor a password the user entered, so they keep
                     // syncing when that server refuses the login.
-                    auto account = davWorker->account;
-                    if (!isAuthenticationFailure(ex) || (account->caldavURL() == "" && account->caldavPassword() == "")) {
+                    if (!noteCalendarLoginRefused(ex, davWorker->account)) {
                         throw;
                     }
                     exceptions::logCurrentExceptionWithStackTrace();
-                    spdlog::get("logger")->info("Stopping calendar sync - the calendar server refused its login.");
-                    calendarLoginRefused = true;
                 }
             }
         } catch (SyncException & ex) {
@@ -1174,6 +1184,11 @@ void runListenOnMainThread(shared_ptr<Account> account) {
                                 } else {
                                     DAVWorker(account).runCalendars();
                                 }
+                            } catch (SyncException & ex) {
+                                // A refresh can be the first to reach an entered server with a wrong
+                                // password; once refused, no later refresh or pass sends it again.
+                                exceptions::logCurrentExceptionWithStackTrace();
+                                noteCalendarLoginRefused(ex, account);
                             } catch (...) {
                                 // A refresh failing must not take the process down; the periodic
                                 // worker retries on its own schedule.
