@@ -1390,12 +1390,18 @@ class ScenarioRun:
     def expect_test_auth(self, arg: dict) -> list:
         """Run `--mode test` (the client's account-add check) and compare its JSON: `error` (the
         error code, or null), `error_service`, and `log` / `log_absent` regexes on its log."""
+        imap = getattr(self.server, "imap", None)
+        accepted = len(imap.sessions) if imap else 0
+        started = time.monotonic()
         r = self.ms.run_mode("test")
+        took = time.monotonic() - started
         try:
             resp = json.loads(r.stdout.strip().splitlines()[-1])
         except (IndexError, json.JSONDecodeError):
             return [f"--mode test printed no JSON (exit {r.returncode}): {r.stdout[-300:]} {r.stderr[-300:]}"]
-        self._note(f"--mode test said: error={resp.get('error')!r} service={resp.get('error_service')!r}")
+        accepted_note = f"; fake IMAP connections accepted meanwhile: {len(imap.sessions) - accepted}" if imap else ""
+        self._note(f"--mode test said: error={resp.get('error')!r} service={resp.get('error_service')!r} "
+                   f"after {took:.1f}s{accepted_note}")
         out = []
         if "error" in arg and resp.get("error") != arg["error"]:
             out.append(f"--mode test error {resp.get('error')!r}, expected {arg['error']!r}: {resp.get('log', '')[-300:]}")
