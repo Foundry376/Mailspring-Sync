@@ -23,7 +23,7 @@ address_books:
 steps:
   - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
   # No wait for quiescence, so the refresh comes well before the pass 15s after launch.
-  - restart: {settings: {caldav_password: mistyped}, wait: false}
+  - restart: {settings: {dav_password: mistyped}, wait: false}
   - client.sync_calendar
   - wait: {log: "Stopping calendar sync - the calendar server refused its login", timeout: 12}
   - client.sync_calendar

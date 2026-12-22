@@ -226,17 +226,17 @@ string Account::containerFolder() {
     return s.count("container_folder") ? s["container_folder"].get<string>() : "";
 }
 
-string Account::caldavURL() {
+string Account::DAVURL() {
     json & s = _data["settings"];
-    return s.count("caldav_url") && s["caldav_url"].is_string() ? s["caldav_url"].get<string>() : "";
+    return s.count("dav_url") && s["dav_url"].is_string() ? s["dav_url"].get<string>() : "";
 }
 
-string Account::caldavUsername() {
+string Account::DAVUsername() {
     json & s = _data["settings"];
-    return s.count("caldav_username") && s["caldav_username"].is_string() ? s["caldav_username"].get<string>() : "";
+    return s.count("dav_username") && s["dav_username"].is_string() ? s["dav_username"].get<string>() : "";
 }
 
-string Account::caldavPassword() {
+string Account::DAVPassword() {
     json & s = _data["settings"];
-    return s.count("caldav_password") && s["caldav_password"].is_string() ? s["caldav_password"].get<string>() : "";
+    return s.count("dav_password") && s["dav_password"].is_string() ? s["dav_password"].get<string>() : "";
 }

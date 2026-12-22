@@ -18,7 +18,7 @@ calendars:
 steps:
   - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
   # No wait for quiescence, so the edit comes well before the pass 15s after launch.
-  - restart: {settings: {caldav_url: null, caldav_username: null, caldav_password: null}, wait: false}
+  - restart: {settings: {dav_url: null, dav_username: null, dav_password: null}, wait: false}
   - client.task:
       __cls: SyncbackEventTask
       event_of: "uid-planning|"

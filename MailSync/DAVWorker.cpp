@@ -873,7 +873,7 @@ void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
 string DAVWorker::resolveCalendarHomeURL() {
     string caldavHost = "";
     string calRoot = "";
-    string configured = account->caldavURL();
+    string configured = account->DAVURL();
 
     if (configured != "") {
         // The user's own answer replaces the identity server's. With a path it is the service root;
@@ -966,7 +966,7 @@ string DAVWorker::resolveCalendarHomeURL() {
 */
 bool DAVWorker::forgetCalendarsOfAnotherServer() {
     const string key = "caldav-settings-" + account->id();
-    const string current = json{{"url", account->caldavURL()}, {"username", account->caldavUsername()}}.dump();
+    const string current = json{{"url", account->DAVURL()}, {"username", account->DAVUsername()}}.dump();
     string previous = store->getKeyValue(key);
     if (previous == "") {
         // Accounts synced before these settings existed used discovery.
@@ -2451,9 +2451,9 @@ const string DAVWorker::getAuthorizationHeader(DAVService service) {
     // A calendar login of its own (a NAS or Nextcloud apart from the mail host) is used for
     // calendar requests only, and then the mail password never goes to the calendar server.
     // Contacts keep the mail login.
-    if (service == DAVService::Calendar && account->caldavPassword() != "") {
-        string username = account->caldavUsername() != "" ? account->caldavUsername() : account->IMAPUsername();
-        string plain = username + ":" + account->caldavPassword();
+    if (service == DAVService::Calendar && account->DAVPassword() != "") {
+        string username = account->DAVUsername() != "" ? account->DAVUsername() : account->IMAPUsername();
+        string plain = username + ":" + account->DAVPassword();
         string encoded = MailUtils::toBase64(plain.c_str(), strlen(plain.c_str()));
         return "Authorization: Basic " + encoded;
     }

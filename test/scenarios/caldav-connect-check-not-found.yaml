@@ -4,7 +4,7 @@ description: >
   the calendar server.
 source: https://github.com/Foundry376/Mailspring/issues/3174
 servers:
-  - {fake: dovecot, smtp: true, dav: radicale, caldav_url: "https://{host}/nothing-here/"}
+  - {fake: dovecot, smtp: true, dav: radicale, dav_url: "https://{host}/nothing-here/"}
 mailboxes:
   INBOX: {messages: 1}
 steps:

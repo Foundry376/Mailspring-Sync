@@ -49,7 +49,7 @@ class FakeServer(Server):
                  graph_generated_events: int = 0, graph_provider: str = "office365",
                  graph_contact_folders: Optional[list] = None, graph_contacts: Optional[list] = None,
                  graph_contacts_consented: bool = True, graph_contacts_page_size: int = 0,
-                 dav: Optional[str] = None, caldav_url: Optional[str] = None,
+                 dav: Optional[str] = None, dav_url: Optional[str] = None,
                  calendar_dav: Optional[dict] = None, **kw):
         self.personality_name = personality
         self.imap = FakeImapServer(personality, log_path=log_path, credentials=(self.username, self.password), **kw)
@@ -103,11 +103,11 @@ class FakeServer(Server):
         if dav and graph:
             raise ValueError("`dav` and `graph` each stand in for the identity server; use one")
         self.dav = FakeDavServer(dav, self.username, self.password, local_tls().server_context) if dav else None
-        # The account's own `caldav_url` setting; {host} is the DAV server.
-        self.caldav_url = caldav_url
+        # The account's own `dav_url` setting; {host} is the DAV server.
+        self.dav_url = dav_url
         # `calendar_dav: {personality, username, password}` is a calendar server of its own, apart
         # from the mail host, that accepts only that login: the account gets its address as
-        # `caldav_url` and the login as `caldav_username` and `caldav_password`. A missing username
+        # `dav_url` and the login as `dav_username` and `dav_password`. A missing username
         # is the mail username, which the account then leaves out. It holds the scenario's
         # `calendars`; `dav` keeps the address books.
         self.calendar_dav = None
@@ -163,15 +163,15 @@ class FakeServer(Server):
             }
             if self.graph_shared_mailbox_owner:
                 kw["extra_settings"]["smtp_username"] = self.graph_shared_mailbox_owner
-        if self.caldav_url:
-            kw["extra_settings"] = {"caldav_url": self.caldav_url.format(host=self.dav.host)}
+        if self.dav_url:
+            kw["extra_settings"] = {"dav_url": self.dav_url.format(host=self.dav.host)}
         if self.calendar_dav:
             username, password = self.calendar_login
             kw["extra_settings"] = {
                 **kw.get("extra_settings", {}),
-                "caldav_url": self.calendar_dav.host,
-                "caldav_password": password,
-                **({"caldav_username": username} if username else {}),
+                "dav_url": self.calendar_dav.host,
+                "dav_password": password,
+                **({"dav_username": username} if username else {}),
             }
         return kw
 

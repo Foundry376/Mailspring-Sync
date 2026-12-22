@@ -7,7 +7,7 @@ source: Open-Xchange at domainFactory, December 2026
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
 servers:
-  - {fake: dovecot, dav: proxy-mount, caldav_url: "https://{host}/servlet/dav/"}
+  - {fake: dovecot, dav: proxy-mount, dav_url: "https://{host}/servlet/dav/"}
 mailboxes:
   INBOX: {messages: 1}
 calendars:

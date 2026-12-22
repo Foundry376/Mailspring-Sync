@@ -276,12 +276,12 @@ address_books:
 
 An event or card may also be its whole iCalendar or vCard text.
 
-`caldav_url: "https://{host}/path/"` on the entry sets the account's own CalDAV address, which the
+`dav_url: "https://{host}/path/"` on the entry sets the account's own CalDAV address, which the
 engine uses instead of discovery; `{host}` is the fake's host and port.
 
 `calendar_dav: {personality, username, password}` on the entry adds a calendar server of its own,
 apart from the mail host, that accepts only that login. It holds the `calendars`; the account gets
-its address as `caldav_url` and the login as `caldav_username` and `caldav_password` (no username:
+its address as `dav_url` and the login as `dav_username` and `dav_password` (no username:
 the mail username). `dav` keeps the address books. After every such scenario the harness fails it
 if the mail password reached the calendar server. `dav: {server: calendar, ...}` checks that server.
 `self_signed: true` gives it a certificate the engine doesn't trust, and `entered_password:` puts

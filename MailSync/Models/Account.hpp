@@ -75,12 +75,12 @@ public:
     string containerFolder();
 
     // The CalDAV server the user entered, or "" to discover one.
-    string caldavURL();
+    string DAVURL();
 
     // A login for the calendar server only, or "" to use the IMAP login. An empty username with
     // a password set means the IMAP username.
-    string caldavUsername();
-    string caldavPassword();
+    string DAVUsername();
+    string DAVPassword();
 };
 
 #endif /* Account_hpp */
