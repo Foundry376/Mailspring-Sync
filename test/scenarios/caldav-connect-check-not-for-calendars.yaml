@@ -1,0 +1,17 @@
+name: caldav-connect-check-not-for-calendars
+description: >
+  A server entered but not used for calendars isn't checked for a calendar when the account is
+  connected, so an address with no calendar there doesn't fail "Connect Account".
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: radicale, dav_url: "https://{host}/nothing-here/", dav_calendar: false}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: null
+    log: ["----------SMTP----------"]
+    log_absent: ["----------CALDAV----------"]
+  running: true

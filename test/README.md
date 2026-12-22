@@ -277,7 +277,8 @@ address_books:
 An event or card may also be its whole iCalendar or vCard text.
 
 `dav_url: "https://{host}/path/"` on the entry sets the account's own CalDAV address, which the
-engine uses instead of discovery; `{host}` is the fake's host and port.
+engine uses instead of discovery; `{host}` is the fake's host and port. `dav_calendar: false`
+sets the account's `dav_calendar`, so calendars keep discovery and the mail login.
 
 `calendar_dav: {personality, username, password}` on the entry adds a calendar server of its own,
 apart from the mail host, that accepts only that login. It holds the `calendars`; the account gets

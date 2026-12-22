@@ -81,6 +81,9 @@ public:
     // a password set means the IMAP username.
     string DAVUsername();
     string DAVPassword();
+
+    // Whether calendars use the server and login above, rather than discovery and the IMAP login.
+    bool DAVCalendar();
 };
 
 #endif /* Account_hpp */

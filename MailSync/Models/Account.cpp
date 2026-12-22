@@ -240,3 +240,8 @@ string Account::DAVPassword() {
     json & s = _data["settings"];
     return s.count("dav_password") && s["dav_password"].is_string() ? s["dav_password"].get<string>() : "";
 }
+
+bool Account::DAVCalendar() {
+    json & s = _data["settings"];
+    return s.count("dav_calendar") ? s["dav_calendar"].get<bool>() : true;
+}

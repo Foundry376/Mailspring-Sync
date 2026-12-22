@@ -387,7 +387,7 @@ static bool isAuthenticationFailure(const SyncException & ex) {
 // calendarLoginRefused set, when the failure is a calendar server the user entered refusing its
 // login; the caller then stops there. Anything else is the caller's to handle.
 static bool noteCalendarLoginRefused(const SyncException & ex, shared_ptr<Account> account) {
-    if (!isAuthenticationFailure(ex) || (account->DAVURL() == "" && account->DAVPassword() == "")) {
+    if (!isAuthenticationFailure(ex) || !account->DAVCalendar() || (account->DAVURL() == "" && account->DAVPassword() == "")) {
         return false;
     }
     if (!calendarLoginRefused.exchange(true)) {
@@ -602,7 +602,7 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
 
     // calendar, before SMTP: checking SMTP sends the user a test email, so a calendar problem
     // must stop the test before it does, or every retry sends one more.
-    if (account->DAVURL() != "") {
+    if (account->DAVCalendar() && account->DAVURL() != "") {
         alogger.log("\n\n----------CALDAV----------\n");
         errorService = "caldav";
         calendarError = _testCalendarServer(account);
