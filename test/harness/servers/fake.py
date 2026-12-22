@@ -114,6 +114,7 @@ class FakeServer(Server):
         # `calendars` and `address_books`; `calendar: false` or `contacts: false`, the client's
         # unticked boxes, leaves those on `dav` and sets `dav_calendar` or `dav_contacts`.
         self.separate_dav = None
+        self.separate_dav_path = ""
         self.separate_dav_login = None
         self.separate_dav_kinds = set()
         if separate_dav:
@@ -124,6 +125,8 @@ class FakeServer(Server):
             context = untrusted_server_context() if separate_dav.get("self_signed") else local_tls().server_context
             self.separate_dav = FakeDavServer(separate_dav.get("personality", "radicale"), login[0] or self.username,
                                               login[1], context)
+            # `path: /dav/` is entered after its host.
+            self.separate_dav_path = separate_dav.get("path", "")
             # `entered_password:` is what the account holds instead, a mistyped one.
             self.separate_dav_login = (login[0], separate_dav.get("entered_password", login[1]))
             self.separate_dav_kinds = {kind for kind, key in (("calendar", "calendar"), ("address_book", "contacts"))
@@ -175,7 +178,7 @@ class FakeServer(Server):
             username, password = self.separate_dav_login
             kw["extra_settings"] = {
                 **kw.get("extra_settings", {}),
-                "dav_url": self.separate_dav.host,
+                "dav_url": self.separate_dav.host + self.separate_dav_path,
                 "dav_password": password,
                 **({"dav_username": username} if username else {}),
                 **({} if "calendar" in self.separate_dav_kinds else {"dav_calendar": False}),

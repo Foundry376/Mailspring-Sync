@@ -107,6 +107,17 @@ class FakeDavServer:
     def resource_path(self, collection: Collection, name: str) -> str:
         return self.collection_path(collection) + quote(name)
 
+    def _dav_root(self, path: str) -> tuple:
+        """The DAV root `path` is under: (its context, its principal, the home sets that names)."""
+        p = self.personality
+        calendars = element("c:calendar-home-set", element("d:href", text=self._path(p.calendar_home)))
+        address_books = element("card:addressbook-home-set", element("d:href", text=self._path(p.address_book_home)))
+        if p.address_book_context is None:
+            return p.context, self._path(p.principal), [calendars, address_books]
+        if path.startswith(p.address_book_context):
+            return p.address_book_context, self._path(p.address_book_principal), [address_books]
+        return p.context, self._path(p.principal), [calendars]
+
     def _find(self, path: str):
         """(collection, resource name) addressed by `path`; the name is "" for the collection itself."""
         for collection in self.store.collections.values():
@@ -132,9 +143,12 @@ class FakeDavServer:
             if path.startswith("/.well-known/"):
                 if self.personality.well_known is None:
                     return Response(404)
-                return Response(301, headers={"Location": self.personality.well_known.format(host=self.host)})
+                target = self.personality.well_known.format(host=self.host, service=path.rsplit("/", 1)[-1])
+                return Response(301, headers={"Location": target})
             if path == "/" and self.personality.web_ui:
                 return Response(302, headers={"Location": self.personality.web_ui})
+            if path == "/" and self.personality.forbidden_root:
+                return Response(403)
             if self.personality.mount:
                 if not path.startswith(self.personality.mount + "/"):
                     return Response(405)
@@ -152,7 +166,7 @@ class FakeDavServer:
         listed = {}   # href -> properties
         if collection and not resource:
             listed[self.collection_path(collection)] = self._collection_properties(collection)
-        elif path in homes or path in (self._path(self.personality.principal), self.personality.context):
+        elif path in homes or path in self._dav_root(path)[:2]:
             listed[path] = self._principal_properties(path)
             if headers.get("depth") == "1":
                 for c in self.store.collections.values():
@@ -163,15 +177,14 @@ class FakeDavServer:
         return _xml(element("d:multistatus", *(self._properties(href, props, names) for href, props in listed.items())))
 
     def _principal_properties(self, path: str) -> list:
-        principal = self._path(self.personality.principal)
+        context, principal, home_sets = self._dav_root(path)
         properties = [element("d:current-user-principal", element("d:href", text=principal))]
-        if path == self.personality.context and path != principal:
+        if path == context and path != principal:
             return properties + [element("d:resourcetype", element("d:collection"))]
         kinds = [element("d:principal")] if path == principal else []
         return properties + [
             element("d:resourcetype", *kinds, element("d:collection")),
-            element("c:calendar-home-set", element("d:href", text=self._path(self.personality.calendar_home))),
-            element("card:addressbook-home-set", element("d:href", text=self._path(self.personality.address_book_home))),
+            *home_sets,
             element("d:owner", element("d:href", text=principal)),
             self._privileges("calendar" if path != principal else "", read_only=False),
         ]
@@ -191,7 +204,7 @@ class FakeDavServer:
             element("cs:getctag", text=c.sync_token),
             element("d:sync-token", text=c.sync_token),
             element("c:supported-calendar-component-set", *(element("c:comp", name=n) for n in c.components if calendar)),
-            element("d:owner", element("d:href", text=self._path(self.personality.principal))),
+            element("d:owner", element("d:href", text=self._dav_root(self.collection_path(c))[1])),
             self._privileges(c.kind, c.read_only),
         ]
         for name, value in (("ical:calendar-color", c.color), ("ical:calendar-order", c.order),

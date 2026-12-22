@@ -276,9 +276,10 @@ address_books:
 
 An event or card may also be its whole iCalendar or vCard text.
 
-`dav_url: "https://{host}/path/"` on the entry sets the account's own CalDAV address, which the
-engine uses instead of discovery; `{host}` is the fake's host and port. `dav_calendar: false`
-sets the account's `dav_calendar`, so calendars keep discovery and the mail login.
+`dav_url: "https://{host}/path/"` on the entry sets the account's own DAV address, which the engine
+uses instead of asking the identity server; `{host}` is the fake's host and port.
+`dav_calendar: false` sets the account's `dav_calendar`, so calendars keep discovery and the mail
+login.
 
 `separate_dav: {personality, username, password}` on the entry adds a DAV server of its own,
 apart from the mail host, that accepts only that login. It holds the `calendars` and
@@ -288,8 +289,8 @@ client's unticked boxes, leaves those collections on `dav` and sets `dav_calenda
 `dav_contacts`. After every such scenario the harness fails it if the mail password reached the
 separate server. `dav: {server: calendar, ...}` checks the server holding the calendars, and
 `server: address_book` the one holding the address books.
-`self_signed: true` gives it a certificate the engine doesn't trust, and `entered_password:` puts
-that password in the account instead of the right one.
+`path: /dav/` is entered after its host, `self_signed: true` gives it a certificate the engine
+doesn't trust, and `entered_password:` puts that password in the account instead of the right one.
 
 - **Oracle.** `calendars_match_server: {}` and `contacts_match_server: {}` compare the engine's
   rows with the server's collections, hrefs and etags, as `db_matches_server` does for mail;

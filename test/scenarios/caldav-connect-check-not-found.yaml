@@ -1,10 +1,12 @@
 name: caldav-connect-check-not-found
 description: >
-  A calendar address where nothing names a calendar fails "Connect Account" with "not found" for
-  the calendar server.
+  A calendar address where nothing names a calendar, on a host that names none elsewhere either,
+  fails "Connect Account" with "not found" for the calendar server. That holds when the host's front
+  page answers 403: it isn't the calendar server refusing the login.
 source: https://github.com/Foundry376/Mailspring/issues/3174
 servers:
-  - {fake: dovecot, smtp: true, dav: radicale, dav_url: "https://{host}/nothing-here/"}
+  - {fake: dovecot, smtp: true, dav: dav-moved, dav_url: "https://{host}/nothing-here/"}
+  - {fake: dovecot, smtp: true, dav: forbidden-root, dav_url: "https://{host}/nothing-here/"}
 mailboxes:
   INBOX: {messages: 1}
 steps:

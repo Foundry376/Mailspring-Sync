@@ -1,10 +1,13 @@
 name: caldav-connect-check-login-refused
 description: >
   A mistyped calendar password fails "Connect Account" with an authentication error for the
-  calendar server, instead of saving and then showing no calendar.
+  calendar server, instead of saving and then showing no calendar. The address entered refused it,
+  so the rest of the host isn't tried: its web page there would turn the error into "not found".
+  Entered as a bare host with no .well-known, "/" is where the calendars are, and its refusal counts.
 source: https://github.com/Foundry376/Mailspring/issues/3174
 servers:
-  - {fake: dovecot, smtp: true, dav: radicale, separate_dav: {password: calendar-pass, entered_password: mistyped, contacts: false}}
+  - {fake: dovecot, smtp: true, dav: radicale, separate_dav: {personality: proxy-mount, path: /servlet/dav/, password: calendar-pass, entered_password: mistyped, contacts: false}}
+  - {fake: dovecot, smtp: true, dav: no-well-known, separate_dav: {personality: no-well-known, password: calendar-pass, entered_password: mistyped, contacts: false}}
 mailboxes:
   INBOX: {messages: 1}
 steps:

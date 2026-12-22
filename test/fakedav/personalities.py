@@ -10,13 +10,18 @@ from typing import Optional
 @dataclass(frozen=True)
 class Personality:
     name: str
-    # Where https://host/.well-known/{caldav,carddav} redirects ({host} is this server); None answers 404.
+    # Where https://host/.well-known/{caldav,carddav} redirects ({host} is this server, {service} the
+    # one asked for); None answers 404.
     well_known: Optional[str] = "https://{host}/"
     context: str = "/"                         # the DAV root, where current-user-principal is served
     principal: str = "/{user}/"
     calendar_home: str = "/{user}/"
     address_book_home: str = "/{user}/"
+    # Contacts have a DAV root and principal of their own, and each principal names only its own home.
+    address_book_context: Optional[str] = None
+    address_book_principal: str = ""
     web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
+    forbidden_root: bool = False               # "/" is a website's, a 403 whatever the login
     sync_collection: bool = True               # RFC 6578
     mount: str = ""                            # a proxy serves the DAV root here; hrefs leave it out
     refuse_tls: bool = False                   # every TLS connection is closed unanswered
@@ -39,6 +44,17 @@ PERSONALITIES = {p.name: p for p in [
             address_book_home="/remote.php/dav/addressbooks/users/{user}/", web_ui="/login"),
     # No .well-known at all, as at Mailfence: RFC 6764 section 6 has the client try "/".
     replace(RADICALE, name="no-well-known", well_known=None),
+    # Below a path, with no .well-known until the admin adds redirects.
+    # https://sabre.io/baikal/troubleshooting
+    # NEEDS-RECORDING: the paths below dav.php are sabre/dav's, not a captured session.
+    replace(RADICALE, name="baikal", well_known=None, context="/dav.php/", principal="/dav.php/principals/{user}/",
+            calendar_home="/dav.php/calendars/{user}/", address_book_home="/dav.php/addressbooks/{user}/"),
+    # Calendars and contacts are two packages, at /caldav/<user> and /carddav/<user>/.
+    # https://www.davx5.com/tested-with/synology
+    # NEEDS-RECORDING: the .well-known redirects and that neither names the other's home are assumed.
+    replace(RADICALE, name="synology", well_known="https://{host}/{service}/", context="/caldav/",
+            principal="/caldav/{user}/", calendar_home="/caldav/{user}/", address_book_context="/carddav/",
+            address_book_principal="/carddav/{user}/", address_book_home="/carddav/{user}/"),
     # A server that doesn't know it is behind a TLS-terminating proxy builds http:// redirects.
     replace(RADICALE, name="well-known-to-http", well_known="http://{host}/"),
     # GMX and Robur have no sync-collection (see DAVWorker::runForCalendarWithSyncToken).
@@ -50,6 +66,8 @@ PERSONALITIES = {p.name: p for p in [
             principal="/principals/users/{user}", calendar_home="/caldav/", address_book_home="/carddav/"),
     # .well-known names a DAV root that answers 404, as after a server moves its DAV service.
     replace(RADICALE, name="dav-moved", well_known="https://{host}/moved/"),
+    # A website with no DAV service, which refuses a PROPFIND of its front page.
+    replace(RADICALE, name="forbidden-root", well_known=None, forbidden_root=True),
     # Someone on the network path drops TLS, leaving cleartext as the only answer.
     replace(RADICALE, name="tls-refused", refuse_tls=True),
     # iCloud, on a first contact sync: its address book comes first in the listing, its href without

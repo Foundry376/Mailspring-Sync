@@ -4,7 +4,7 @@ description: >
   connected, so an address with no calendar there doesn't fail "Connect Account".
 source: https://github.com/Foundry376/Mailspring/issues/3174
 servers:
-  - {fake: dovecot, smtp: true, dav: radicale, dav_url: "https://{host}/nothing-here/", dav_calendar: false}
+  - {fake: dovecot, smtp: true, dav: dav-moved, dav_url: "https://{host}/nothing-here/", dav_calendar: false}
 mailboxes:
   INBOX: {messages: 1}
 steps:

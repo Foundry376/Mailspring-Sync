@@ -1,0 +1,31 @@
+name: dav-configured-url-not-found
+description: >
+  The address entered is a 404, or redirects, which the engine doesn't follow with a password. The
+  host names its DAV root in .well-known, so calendars and contacts are found there.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: nextcloud, dav_url: "https://{host}/nothing-here/"}
+  - {fake: dovecot, dav: radicale, dav_url: "https://{host}/.well-known/caldav"}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  # The first contact and calendar pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}}, timeout: 60}
+expect:
+  contacts_match_server: {}
+  calendars_match_server: {}
+  dav:
+    requests: {"^GET /.well-known/caldav$": 1, "^GET /.well-known/carddav$": 1}
+  running: true

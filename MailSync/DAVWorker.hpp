@@ -60,6 +60,7 @@ class DAVWorker {
     // What the server's hrefs lack compared with the URLs it answers at. See unreportedPathPrefix.
     string calPathPrefix = "";
 
+    string homeSetURLFromRoot(DAVService service, const string & root, bool rootIsGuess, string & missing, shared_ptr<DavXML> * principalAnswer);
     bool validateCachedAddressBook();
     void removeContactsInBook(shared_ptr<ContactBook> ab);
 

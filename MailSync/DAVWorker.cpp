@@ -337,6 +337,15 @@ static bool answeredWithRedirect(const SyncException & e) {
     return e.key.rfind("Invalid Response Code: 3", 0) == 0;
 }
 
+// Whether the server has no DAV service at the URL: 404 Not Found, 405 Method Not Allowed or 406 Not Acceptable.
+static bool answeredNotThere(const SyncException & e) {
+    return e.key.find("404") != string::npos || e.key.find("405") != string::npos || e.key.find("406") != string::npos;
+}
+
+static bool answeredWithRefusal(const SyncException & e) {
+    return e.key.find("401") != string::npos || e.key.find("403") != string::npos;
+}
+
 // Whether the server answered the https .well-known probe in a way a retry would repeat: any
 // status but 408, 429 and 5xx. PerformExpectedRedirect reports a timeout or a refused connection
 // as "", the same as a 404, so after one of those the guessed root says nothing about the host:
@@ -557,9 +566,8 @@ void DAVWorker::runContacts() {
             contactsDiscoveryComplete = true;
             contactsValidationFailures = 0;
         } catch (SyncException & e) {
-            // Handle servers that don't support CardDAV (return 404 Not Found, 405 Method Not Allowed,
-            // or 406 Not Acceptable). Log the error and skip contact sync rather than crashing.
-            if (e.key.find("404") != string::npos || e.key.find("405") != string::npos || e.key.find("406") != string::npos) {
+            // Handle servers that don't support CardDAV. Log the error and skip contact sync rather than crashing.
+            if (answeredNotThere(e)) {
                 logger->info("CardDAV not supported by server ({}), skipping contact sync", e.key);
                 contactsDiscoveryComplete = true;
                 cachedAddressBook = nullptr;
@@ -669,8 +677,7 @@ bool DAVWorker::validateCachedAddressBook() {
         }
 
         // Auth failures - retry a few times before giving up
-        if (e.key.find("401") != string::npos ||
-            e.key.find("403") != string::npos) {
+        if (answeredWithRefusal(e)) {
             if (contactsValidationFailures >= 3) {
                 logger->warn("Multiple auth failures ({}), invalidating discovery cache",
                     contactsValidationFailures);
@@ -868,8 +875,8 @@ void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
 
 /*
  Discovers a service's home set (RFC 4791 section 6.2.1, RFC 6352 section 7.1.1) on the server the
- user entered, or else the one the identity server names: through .well-known or the "/" guess
- (RFC 6764 section 6), then current-user-principal (RFC 5397), then the principal's home set.
+ user entered, or else the one the identity server names: at the address entered, then through
+ .well-known or the "/" guess (RFC 6764 section 6).
  Returns its URL, or "" when the service isn't there. Throws SyncException on transient errors;
  the caller handles. `principalAnswer` gets the principal's PROPFIND answer, which names more than
  the home set: contacts read their directory gateways from it.
@@ -878,13 +885,11 @@ string DAVWorker::resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * pri
     const bool calendars = service == DAVService::Calendar;
     const DiscoveryTerms & terms = calendars ? CalendarDiscovery : ContactsDiscovery;
     string host = "";
-    string root = "";
+    string missing = "";
     string configured = (calendars ? account->DAVCalendar() : account->DAVContacts()) ? account->DAVURL() : "";
 
     if (configured != "") {
-        // The user's own answer replaces the identity server's. A bare host still goes through
-        // .well-known. A path is the calendars' service root; contacts use the host only, since one
-        // host can serve both at different paths (Synology's /caldav/ and /carddav/).
+        // The user's own answer replaces the identity server's.
         string url = enteredHTTPSURL(configured);
         if (url == "") {
             logger->warn("{}: the configured server {} is not https, {}", terms.protocol, configured, terms.skipping);
@@ -892,8 +897,22 @@ string DAVWorker::resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * pri
         }
         host = hostOfHTTPSURL(url);
         size_t pathStart = url.find("/", strlen("https://"));
-        if (calendars && pathStart != string::npos && pathStart + 1 < url.size()) {
-            root = url;
+        if (pathStart != string::npos && pathStart + 1 < url.size()) {
+            // The address may be the other service's, on a host that serves the two apart (Synology's
+            // /caldav/ and /carddav/), so when it names no home set the host is asked. Not when it
+            // refuses the login, which the user has to hear about.
+            try {
+                string homeSetURL = homeSetURLFromRoot(service, url, false, missing, principalAnswer);
+                if (homeSetURL != "") {
+                    return homeSetURL;
+                }
+            } catch (SyncException & e) {
+                if (!answeredNotThere(e) && !answeredWithRedirect(e)) {
+                    throw;
+                }
+                missing = e.key;
+            }
+            logger->info("{}: nothing at {} ({}), trying .well-known/{}", terms.protocol, url, missing, terms.wellKnown);
         }
     } else {
         // DNS SRV records, looked up through a server API so that this C++ does no DNS lookups: on
@@ -915,23 +934,47 @@ string DAVWorker::resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * pri
 
     long wellKnownStatus = 0;
     bool rootIsGuess = false;
-    if (root == "") {
-        root = wellKnownContextURL(logger, host, terms.wellKnown, &wellKnownStatus);
-    }
+    string root = wellKnownContextURL(logger, host, terms.wellKnown, &wellKnownStatus);
     if (root == "" || root.find("/.well-known") != string::npos) {
         // With the scheme, so replacePath() resolves the principal's href against a full URL.
         root = "https://" + host + "/";
         rootIsGuess = true;
     }
 
-    auto principalDoc = principalAtDiscoveryRoot(this, service, root, rootIsGuess && wellKnownAnswered(wellKnownStatus));
+    const bool nothingAtEnteredAddress = missing != "";
+    string homeSetURL = "";
+    try {
+        homeSetURL = homeSetURLFromRoot(service, root, rootIsGuess && wellKnownAnswered(wellKnownStatus), missing, principalAnswer);
+    } catch (SyncException & e) {
+        // With nothing at the entered address, "/" is a website's, and its 401 or 403 says nothing
+        // about the DAV login.
+        if (!nothingAtEnteredAddress || !rootIsGuess || !answeredWithRefusal(e)) {
+            throw;
+        }
+        missing = root + " refuses the request and nothing names a service there";
+    }
+    if (homeSetURL == "") {
+        logger->info("{}: {}, {}", terms.protocol, missing, terms.skipping);
+    }
+    return homeSetURL;
+}
+
+/*
+ The home set named by the current-user-principal (RFC 5397) at `root`, or "" with what was
+ `missing`. `rootIsGuess` is principalAtDiscoveryRoot's.
+*/
+string DAVWorker::homeSetURLFromRoot(DAVService service, const string & root, bool rootIsGuess, string & missing, shared_ptr<DavXML> * principalAnswer) {
+    const bool calendars = service == DAVService::Calendar;
+    const DiscoveryTerms & terms = calendars ? CalendarDiscovery : ContactsDiscovery;
+
+    auto principalDoc = principalAtDiscoveryRoot(this, service, root, rootIsGuess);
     if (principalDoc == nullptr) {
-        logger->info("{}: {} redirects and nothing names a service there, {}", terms.protocol, root, terms.skipping);
+        missing = root + " redirects and nothing names a service there";
         return "";
     }
     string principalURL = principalDoc->nodeContentAtXPath("//D:current-user-principal/D:href/text()");
     if (principalURL.empty()) {
-        logger->info("{}: server returned no current-user-principal, {}", terms.protocol, terms.skipping);
+        missing = "server returned no current-user-principal";
         return "";
     }
     if (calendars) {
@@ -951,7 +994,7 @@ string DAVWorker::resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * pri
     auto homeSetDoc = performXMLRequest(service, principalURL, "PROPFIND", terms.homeSetQuery, "0");
     string homeSetURL = homeSetDoc->nodeContentAtXPath(terms.homeSetXPath);
     if (homeSetURL.empty()) {
-        logger->info("{}: server returned no {}, {}", terms.protocol, terms.homeSet, terms.skipping);
+        missing = string("server returned no ") + terms.homeSet;
         return "";
     }
     if (homeSetURL.find("://") == string::npos) {
@@ -1725,9 +1768,7 @@ void DAVWorker::runCalendars() {
                 cachedCalendarHomeURL = resolveHomeSetURL(DAVService::Calendar);
                 calendarsDiscoveryComplete = true;
             } catch (SyncException & e) {
-                if (e.key.find("404") != string::npos ||
-                    e.key.find("405") != string::npos ||
-                    e.key.find("406") != string::npos) {
+                if (answeredNotThere(e)) {
                     logger->info("CalDAV not supported by server ({}), skipping calendar sync", e.key);
                     calendarsDiscoveryComplete = true;
                     cachedCalendarHomeURL = "";
@@ -1769,9 +1810,8 @@ void DAVWorker::runCalendars() {
     try {
         calendarSetDoc = performXMLRequest(DAVService::Calendar, calendarHomeURL, "PROPFIND", propfindQuery);
     } catch (SyncException & e) {
-        // Handle servers that don't support CalDAV (return 404 Not Found, 405 Method Not Allowed,
-        // or 406 Not Acceptable). Log the error and skip calendar sync rather than crashing.
-        if (e.key.find("404") != string::npos || e.key.find("405") != string::npos || e.key.find("406") != string::npos) {
+        // Handle servers that don't support CalDAV. Log the error and skip calendar sync rather than crashing.
+        if (answeredNotThere(e)) {
             logger->info("CalDAV not supported by server ({}), skipping calendar sync", e.key);
             return;
         }
