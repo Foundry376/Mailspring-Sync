@@ -22,6 +22,9 @@ class Personality:
     refuse_tls: bool = False                   # every TLS connection is closed unanswered
     # An address book's sync-collection lists the address book too, and a multiget naming it is a 400.
     address_book_lists_itself: bool = False
+    # A calendar's sync-collection lists the calendar too, and a multiget naming it is answered this
+    # many seconds late, without it.
+    calendar_lists_itself: Optional[float] = None
     # At most this many results per sync-collection, the cut marked by a 507 for the collection itself.
     sync_collection_page: Optional[int] = None
 
@@ -53,9 +56,12 @@ PERSONALITIES = {p.name: p for p in [
     # Someone on the network path drops TLS, leaving cleartext as the only answer.
     replace(RADICALE, name="tls-refused", refuse_tls=True),
     # iCloud, on a first contact sync: its address book comes first in the listing, its href without
-    # the trailing slash, with an etag. iCloud calendars don't list themselves.
+    # the trailing slash, with an etag.
     # https://community.getmailspring.com/t/icloud-contacts-never-sync-in-2-0-2-400-bad-request-after-sync-collection/14742
     replace(RADICALE, name="address-book-lists-itself", address_book_lists_itself=True),
+    # iCloud calendars list themselves too. A multiget naming the calendar gets every event at once, but
+    # the response stays open for 30 seconds (three calendars measured, December 2026).
+    replace(RADICALE, name="calendar-lists-itself", calendar_lists_itself=30),
     # A server that caps a sync-collection result unasked, marking the cut as RFC 6578 section 3.6 has
     # it. Stalwart caps a first sync at its maximum result count:
     # https://support.stalw.art/t/initial-caldav-carddav-sync-collection-is-truncated-at-the-max-results-limit-but-the-returned-sync-token-says-the-sync-is-complete-so-the-remaining-entries-are-never-synced/1823

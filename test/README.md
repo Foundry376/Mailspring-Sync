@@ -445,6 +445,7 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-remote-changes | events and calendars added, edited and deleted by another client; an unchanged calendar is skipped | fake +dav ×2 |
 | caldav-sync-token-expired | a refused sync-token restarts the sync without one | fake +dav |
 | caldav-event-write | create, edit, delete, and an edit refused with 412 takes the server's copy | fake +dav |
+| caldav-calendar-lists-itself | a sync-collection that lists the calendar itself, and a multiget naming it answered 30 s late (iCloud): a first sync and later events, in every calendar, arrive without the wait | fake +dav ×2 |
 | carddav-address-book-lists-itself | a sync-collection that lists the address book itself, and a 400 to a multiget naming it (iCloud): every card still stored | fake +dav ×2 |
 | carddav-sync-collection-in-pages | a sync-collection cut after two cards and marked with a 507 for the address book: the engine asks for the rest | fake +dav ×2 |
 | caldav-configured-url | a CalDAV URL with a path in the account's settings is the service root; .well-known isn't asked | fake +dav |
