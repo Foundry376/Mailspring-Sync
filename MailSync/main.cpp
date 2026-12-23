@@ -350,11 +350,40 @@ void runMicrosoftContactsWorker() {
     }
 }
 
+// Set when the server the user entered refuses its login for the service: no pass or refresh sends
+// that login for it again this session. One each, since an app password can cover just one of them.
+static atomic<bool> calendarLoginRefused { false };
+static atomic<bool> contactsLoginRefused { false };
+
+static bool isAuthenticationFailure(const SyncException & ex) {
+    return ex.key.find("Code: 403") != string::npos ||
+           ex.key.find("Code: 401") != string::npos ||
+           ex.debuginfo.find("invalid_grant") != string::npos;
+}
+
+// Called when runCalendars() or runContacts() throws. True, with the service's flag set, when the
+// failure is the server the user entered refusing its login; the caller then stops there. Anything
+// else is the caller's to handle.
+static bool noteLoginRefused(DAVService service, const SyncException & ex, shared_ptr<Account> account) {
+    const bool calendars = service == DAVService::Calendar;
+    const bool usesEnteredLogin = (calendars ? account->DAVCalendar() : account->DAVContacts()) &&
+                                  (account->DAVURL() != "" || account->DAVPassword() != "");
+    if (!isAuthenticationFailure(ex) || !usesEnteredLogin) {
+        return false;
+    }
+    if (!(calendars ? calendarLoginRefused : contactsLoginRefused).exchange(true)) {
+        spdlog::get("logger")->info(calendars ? "Stopping calendar sync - the calendar server refused its login."
+                                              : "Stopping contact sync - the contacts server refused its login.");
+    }
+    return true;
+}
+
 // A contacts failure must not cost the pass its calendar sync. A CardDAV server that refuses
 // part of the account (a 401/403 on its root PROPFIND or a directory address book) would
 // otherwise read as a failed sign-in in runCalContactsSyncWorker and stop calendar sync for
-// the session. Contacts are retried on the contact cadence; offline and Google quota errors
-// still go to the loop, whose handling covers calendar sync as well.
+// the session. Contacts are retried on the contact cadence, unless the server the user entered
+// refused its login; offline and Google quota errors still go to the loop, whose handling covers
+// calendar sync as well.
 void runContactsWorkers() {
     try {
         if (contactsWorker) {
@@ -363,37 +392,19 @@ void runContactsWorkers() {
         if (microsoftContactsWorker) {
             runMicrosoftContactsWorker();
         }
-        davWorker->runContacts();
+        if (!contactsLoginRefused) {
+            davWorker->runContacts();
+        }
     } catch (SyncException & ex) {
         if (ex.isOffline() || ex.debuginfo.find("dailyLimitExceeded") != string::npos) {
             throw;
         }
         exceptions::logCurrentExceptionWithStackTrace();
+        if (noteLoginRefused(DAVService::Contacts, ex, davWorker->account)) {
+            return;
+        }
         spdlog::get("logger")->warn("-X Contact sync failed; retrying on the contact cadence: {} {}", ex.key, ex.debuginfo);
     }
-}
-
-// Set when a calendar server the user entered refuses its login: no calendar pass or refresh sends
-// that login again this session.
-static atomic<bool> calendarLoginRefused { false };
-
-static bool isAuthenticationFailure(const SyncException & ex) {
-    return ex.key.find("Code: 403") != string::npos ||
-           ex.key.find("Code: 401") != string::npos ||
-           ex.debuginfo.find("invalid_grant") != string::npos;
-}
-
-// Calendar passes and refreshes both call this when runCalendars() throws. True, with
-// calendarLoginRefused set, when the failure is a calendar server the user entered refusing its
-// login; the caller then stops there. Anything else is the caller's to handle.
-static bool noteCalendarLoginRefused(const SyncException & ex, shared_ptr<Account> account) {
-    if (!isAuthenticationFailure(ex) || !account->DAVCalendar() || (account->DAVURL() == "" && account->DAVPassword() == "")) {
-        return false;
-    }
-    if (!calendarLoginRefused.exchange(true)) {
-        spdlog::get("logger")->info("Stopping calendar sync - the calendar server refused its login.");
-    }
-    return true;
 }
 
 void runCalContactsSyncWorker() {
@@ -436,7 +447,7 @@ void runCalContactsSyncWorker() {
                     davWorker->runCalendars();
                 } catch (SyncException & ex) {
                     // Contacts keep syncing: runContactsWorkers handles their own failures.
-                    if (!noteCalendarLoginRefused(ex, davWorker->account)) {
+                    if (!noteLoginRefused(DAVService::Calendar, ex, davWorker->account)) {
                         throw;
                     }
                     exceptions::logCurrentExceptionWithStackTrace();
@@ -1189,7 +1200,7 @@ void runListenOnMainThread(shared_ptr<Account> account) {
                                 // A refresh can be the first to reach an entered server with a wrong
                                 // password; once refused, no later refresh or pass sends it again.
                                 exceptions::logCurrentExceptionWithStackTrace();
-                                noteCalendarLoginRefused(ex, account);
+                                noteLoginRefused(DAVService::Calendar, ex, account);
                             } catch (...) {
                                 // A refresh failing must not take the process down; the periodic
                                 // worker retries on its own schedule.
