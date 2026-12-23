@@ -6,7 +6,7 @@ certificate.
   mailsync_cert_e2e.py --mailsync <path> --ca-dir <dir> --host <127.0.0.1|localhost> \
       --expect <accept|reject> [--allow-insecure] [--tls both|smtp] [--accept leaf|other]
 
-The leaf's only names are DNS:mailspring-test.invalid and IP:127.0.0.1, so --host localhost
+The leaf names mailspring-test.invalid, 127.0.0.1 and some .test hosts, so --host localhost
 reaches the same servers with a name the certificate doesn't cover. "accept" means the whole
 account test succeeded. --tls smtp serves IMAP in plaintext, so SMTP's certificate check is
 the one that decides.

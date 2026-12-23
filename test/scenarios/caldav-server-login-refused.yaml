@@ -9,7 +9,7 @@ env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
   CALENDAR_SYNC_INTERVAL: 2     # contacts every 10s
 servers:
-  - {fake: dovecot, dav: radicale, calendar_dav: {password: calendar-pass}}
+  - {fake: dovecot, dav: radicale, separate_dav: {password: calendar-pass, contacts: false}}
 mailboxes:
   INBOX: {messages: 1}
 calendars:
@@ -24,7 +24,7 @@ address_books:
       pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
 steps:
   - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
-  - restart: {settings: {caldav_password: mistyped}}
+  - restart: {settings: {dav_password: mistyped}}
   - wait: {log: "Stopping calendar sync - the calendar server refused its login", timeout: 60}
   # The app refreshes calendars when the calendar opens and after each write.
   - client.sync_calendar
@@ -37,7 +37,7 @@ steps:
       log_absent: ["Stopping sync - unable to authenticate"]
       log_count: {"Stopping calendar sync": 1}
   - server.dav_put: {collection: work, resource: review.ics, data: {uid: uid-review, summary: Review, start: 20261021T090000Z, end: 20261021T100000Z}}
-  - restart: {settings: {caldav_password: calendar-pass}}
+  - restart: {settings: {dav_password: calendar-pass}}
   - wait: {expect: {calendars_match_server: {}, event_count: 2}, timeout: 60}
 expect:
   calendars: {Work: {}}

@@ -7,7 +7,7 @@ source: https://github.com/Foundry376/Mailspring-Sync/pull/217
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
 servers:
-  - {fake: dovecot, dav: radicale, calendar_dav: {password: calendar-pass}}
+  - {fake: dovecot, dav: radicale, separate_dav: {password: calendar-pass, contacts: false}}
 mailboxes:
   INBOX: {messages: 1}
 calendars:
@@ -23,7 +23,7 @@ address_books:
 steps:
   - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
   # No wait for quiescence, so the refresh comes well before the pass 15s after launch.
-  - restart: {settings: {caldav_password: mistyped}, wait: false}
+  - restart: {settings: {dav_password: mistyped}, wait: false}
   - client.sync_calendar
   - wait: {log: "Stopping calendar sync - the calendar server refused its login", timeout: 12}
   - client.sync_calendar

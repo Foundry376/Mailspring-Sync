@@ -1,0 +1,19 @@
+name: carddav-connect-check-not-found
+description: >
+  The server entered has calendars but no contacts, and both boxes are ticked: the calendar check
+  passes, and "Connect Account" fails with "not found" for the contacts server alone.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: split-hosts, dav_url: "caldav.elsewhere.test:{port}"}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: ErrorContactsNotFound
+    error_service: carddav
+    log: ["Calendar home: https://"]
+    # Stopped before SMTP, whose check sends the user a test email on every try.
+    log_absent: ["----------SMTP----------"]
+  running: true

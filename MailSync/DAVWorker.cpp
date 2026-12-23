@@ -337,6 +337,21 @@ static bool answeredWithRedirect(const SyncException & e) {
     return e.key.rfind("Invalid Response Code: 3", 0) == 0;
 }
 
+// Whether the server has no DAV service at the URL: 404 Not Found, 405 Method Not Allowed or 406 Not Acceptable.
+static bool answeredNotThere(const SyncException & e) {
+    return e.key.find("404") != string::npos || e.key.find("405") != string::npos || e.key.find("406") != string::npos;
+}
+
+// Whether something other than a DAV service answered: a web page, or a 501, as Zoho's calendar host
+// gives. It can be passing, as during maintenance, so on its own it is retried.
+static bool answeredWithoutDAV(const SyncException & e) {
+    return e.key == "Unable to parse CalDav XML" || e.key.find("501") != string::npos;
+}
+
+static bool answeredWithRefusal(const SyncException & e) {
+    return e.key.find("401") != string::npos || e.key.find("403") != string::npos;
+}
+
 // Whether the server answered the https .well-known probe in a way a retry would repeat: any
 // status but 408, 429 and 5xx. PerformExpectedRedirect reports a timeout or a refused connection
 // as "", the same as a 404, so after one of those the guessed root says nothing about the host:
@@ -344,6 +359,59 @@ static bool answeredWithRedirect(const SyncException & e) {
 // stop its contacts and calendars until mailsync restarts.
 static bool wellKnownAnswered(long httpStatus) {
     return httpStatus >= 200 && httpStatus < 500 && httpStatus != 408 && httpStatus != 429;
+}
+
+static string withScheme(const string & url) {
+    return url.find("://") == string::npos ? "https://" + url : url;
+}
+
+// The https URL for an address, whatever scheme it came with. Every request that carries the login
+// goes to one, since a server's own hrefs can say http://.
+static string httpsURL(const string & url) {
+    size_t schemeEnd = url.find("://");
+    if (schemeEnd == string::npos) {
+        return "https://" + url;
+    }
+    string address = url.substr(schemeEnd + 3);
+    size_t hostEnd = min(address.find('/'), address.size());
+    // Port 80 is http's own, and https doesn't answer there.
+    if (lowercased(url.substr(0, schemeEnd)) == "http" && hostEnd > 3 && address.compare(hostEnd - 3, 3, ":80") == 0) {
+        address.erase(hostEnd - 3, 3);
+    }
+    return "https://" + address;
+}
+
+// The server the user entered as an https URL, a bare host given the scheme; "" for any other
+// scheme, since the password would follow (see wellKnownContextURL).
+static string enteredHTTPSURL(const string & entered) {
+    const string url = withScheme(entered);
+    return url.rfind("https://", 0) == 0 ? url : "";
+}
+
+static string hostOfHTTPSURL(const string & url) {
+    size_t pathStart = url.find("/", strlen("https://"));
+    return url.substr(strlen("https://"), pathStart == string::npos ? string::npos : pathStart - strlen("https://"));
+}
+
+static string hostWithoutPort(const string & hostAndPort) {
+    return lowercased(hostAndPort.substr(0, hostAndPort.find(':')));
+}
+
+// The domain a host is in: example.com for caldav.example.com, and for example.com itself. "" for
+// an IP address or a bare name, which are in none.
+static string domainOfHost(const string & hostAndPort) {
+    const string host = hostWithoutPort(hostAndPort);
+    size_t firstDot = host.find('.');
+    if (firstDot == string::npos || host.find_first_not_of("0123456789.") == string::npos) {
+        return "";
+    }
+    return host.find('.', firstDot + 1) == string::npos ? host : host.substr(firstDot + 1);
+}
+
+static bool isHostInDomain(const string & hostAndPort, const string & domain) {
+    const string host = hostWithoutPort(hostAndPort);
+    const string suffix = "." + domain;
+    return host.size() > suffix.size() && host.compare(host.size() - suffix.size(), string::npos, suffix) == 0;
 }
 
 // Where https://host/.well-known/<service> redirects, or "". Never over cleartext (RFC 6764 section 6:
@@ -399,6 +467,62 @@ static string unreportedPathPrefix(const string & requestedURL, const string & a
     if (requested.size() <= answered.size()) return "";
     size_t prefixLength = requested.size() - answered.size();
     return requested.compare(prefixLength, string::npos, answered) == 0 ? requested.substr(0, prefixLength) : "";
+}
+
+// The URL for an absolute path a server gave in an href, `prefix` being what its hrefs leave out.
+static string urlForHref(const string & prefix, const string & baseURL, const string & path) {
+    if (prefix == "") return replacePath(baseURL, path);
+    return replacePath(baseURL, prefix + (path.find("/") == 0 ? path : "/" + path));
+}
+
+// The URL for a card's href. A contact task's worker hasn't run discovery, so the prefix comes from
+// the address book's saved URL, which has it, and the card's folder, which doesn't.
+static string urlForCard(const string & bookURL, const string & href) {
+    const string folder = href.substr(0, href.find_last_of('/') + 1);
+    return urlForHref(unreportedPathPrefix(bookURL, folder), bookURL, href);
+}
+
+// What discovery calls each service's parts, and how its log lines name them.
+struct DiscoveryTerms {
+    const char * protocol;
+    const char * wellKnown;       // .well-known/<this> (RFC 6764); the identity server's <this>Host
+    const char * homeSet;
+    const char * homeSetXPath;
+    const char * homeSetQuery;
+    const char * skipping;
+};
+
+static const DiscoveryTerms CalendarDiscovery = {
+    "CalDAV", "caldav", "calendar-home-set", "//caldav:calendar-home-set/D:href/text()",
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    "<d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
+    "<d:prop><c:calendar-home-set/></d:prop></d:propfind>",
+    "skipping calendar discovery",
+};
+
+static const DiscoveryTerms ContactsDiscovery = {
+    "CardDAV", "carddav", "addressbook-home-set", "//carddav:addressbook-home-set/D:href/text()",
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><A:propfind xmlns:A=\"DAV:\"><A:prop><A:displayname/><A:resourcetype/>"
+    "<B:addressbook-home-set xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/>"
+    "<B:directory-gateway xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/></A:prop></A:propfind>",
+    "skipping contact sync",
+};
+
+static const DiscoveryTerms & discoveryTerms(DAVService service) {
+    return service == DAVService::Calendar ? CalendarDiscovery : ContactsDiscovery;
+}
+
+// The host the identity server names for the service, from its provider table or DNS SRV records, or
+// `domain` itself when it knows none. SRV goes through a server API so that this C++ does no DNS
+// lookups: on Windows they're a pain, and on Linux they bind the binary to one glibc version.
+// Sent without the Mailspring ID, which it doesn't need: a 401 for one that is no longer valid would
+// read as the DAV server refusing the login.
+static string davHostForDomain(const DiscoveryTerms & terms, const string & domain, const string & imapHost) {
+    const string url = MailUtils::getEnvUTF8("IDENTITY_SERVER") + "/api/resolve-dav-hosts";
+    const string payload = json{{"domain", domain}, {"imapHost", imapHost}}.dump();
+    json result = PerformJSONRequest(CreateJSONRequest(url, "POST", "", payload.c_str()));
+    string key = string(terms.wellKnown) + "Host";
+    return result.count(key) ? result[key].get<string>() : "";
 }
 
 // Rate limiting constants (RFC 6585/7231 compliance)
@@ -473,7 +597,7 @@ DAVWorker::DAVWorker(shared_ptr<Account> account) :
     account(account),
     logger(spdlog::get("logger"))
 {
-    // calHost is only set for Gmail; all other accounts use resolveCalendarHomeURL().
+    // calHost is only set for Gmail; all other accounts use resolveHomeSet().
     // calPrincipal is only meaningful when calHost != "" (Gmail path).
     calHost = "";
     calPrincipal = "";
@@ -505,15 +629,15 @@ void DAVWorker::runContacts() {
 
     // First sync or after cache invalidation: perform full discovery
     if (!contactsDiscoveryComplete) {
+        forgetDataOfAnotherServer(DAVService::Contacts);
         try {
             logger->info("Performing full CardDAV address book discovery");
             cachedAddressBook = resolveAddressBook();
             contactsDiscoveryComplete = true;
             contactsValidationFailures = 0;
         } catch (SyncException & e) {
-            // Handle servers that don't support CardDAV (return 404 Not Found, 405 Method Not Allowed,
-            // or 406 Not Acceptable). Log the error and skip contact sync rather than crashing.
-            if (e.key.find("404") != string::npos || e.key.find("405") != string::npos || e.key.find("406") != string::npos) {
+            // Handle servers that don't support CardDAV. Log the error and skip contact sync rather than crashing.
+            if (answeredNotThere(e)) {
                 logger->info("CardDAV not supported by server ({}), skipping contact sync", e.key);
                 contactsDiscoveryComplete = true;
                 cachedAddressBook = nullptr;
@@ -623,8 +747,7 @@ bool DAVWorker::validateCachedAddressBook() {
         }
 
         // Auth failures - retry a few times before giving up
-        if (e.key.find("401") != string::npos ||
-            e.key.find("403") != string::npos) {
+        if (answeredWithRefusal(e)) {
             if (contactsValidationFailures >= 3) {
                 logger->warn("Multiple auth failures ({}), invalidating discovery cache",
                     contactsValidationFailures);
@@ -703,70 +826,26 @@ static size_t preferredAddressBook(const vector<AddressBookListing> & books) {
 }
 
 /*
- Performs full address book discovery via DNS SRV + .well-known + PROPFIND chain.
- Currently we load whatever contact book we have saved locally, but still re-run the DNS + well-known
- search to see if we need to update it's URL since users have no way to do this manually.
+ Picks the address book contacts sync with from the address book home set (resolveHomeSet).
+ Discovery runs again even with a book saved here, since the user has no other way to update its URL.
 */
 shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
     shared_ptr<ContactBook> existing = store->find<ContactBook>(Query().equal("accountId", account->id()));
     if (existing && existing->source() != CARDDAV_SYNC_SOURCE) {
         return nullptr;
     }
-    
-    string cardHost = "";
-    
-    // Try to use DNS SRV records to find the principal URL. We do this through a server API so that
-    // we don't have to compile C++ that does DNS lookups. On Win it's a pain and on Linux it generates
-    // a binary that is bound to a specific version of glibc which generates relocation errors when
-    // run on Ubuntu 18.
-    string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
-    string imapHost = account->IMAPHost();
-    json payload = {{"domain", domain}, {"imapHost", imapHost}};
-    json result = PerformJSONRequest(CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str()));
-    
-    if (result.count("carddavHost")) {
-        cardHost = result["carddavHost"].get<string>();
-    }
-    
-    if (cardHost == "") {
-        // No luck.
-        return existing;
-    }
 
-    // Use the .well-known convention to try to look up the root path of the carddav service at the host. If this doesn't
-    // work, that's fine with us, we just try the root.
-    long wellKnownStatus = 0;
-    string cardRoot = wellKnownContextURL(logger, cardHost, "carddav", &wellKnownStatus);
-    bool rootIsGuess = false;
-    if (cardRoot == "") {
-        cardRoot = cardHost + "/";
-        rootIsGuess = true;
-    }
-    
-    // Fetch the current user principal URL from the CardDav root
-    auto principalDoc = principalAtDiscoveryRoot(this, DAVService::Contacts, cardRoot, rootIsGuess && wellKnownAnswered(wellKnownStatus));
-    if (principalDoc == nullptr) {
-        logger->info("CardDAV: {} redirects and nothing names a service there, skipping contact sync", cardRoot);
+    const HomeSet home = resolveHomeSet(DAVService::Contacts);
+    if (home.url == "") {
         return nullptr;
     }
-    string cardPrincipal = principalDoc->nodeContentAtXPath("//D:current-user-principal/D:href/text()");
-    if (cardPrincipal.find("://") == string::npos) {
-        cardPrincipal = replacePath(cardRoot, cardPrincipal);
-    }
-    
-    // Fetch the address book home set URL from the user principal URL. Depth 0, as for calendars.
-    auto abSetDoc = performXMLRequest(DAVService::Contacts, cardPrincipal, "PROPFIND", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><A:propfind xmlns:A=\"DAV:\"><A:prop><A:displayname/><A:resourcetype/><B:addressbook-home-set xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/><B:directory-gateway xmlns:B=\"urn:ietf:params:xml:ns:carddav\"/></A:prop></A:propfind>", "0");
-    auto abSetURL = abSetDoc->nodeContentAtXPath("//carddav:addressbook-home-set/D:href/text()");
-    if (abSetURL.find("://") == string::npos) {
-        abSetURL = replacePath(cardRoot, abSetURL);
-    }
     set<string> directoryPaths {};
-    abSetDoc->evaluateXPath("//carddav:directory-gateway/D:href", ([&](xmlNodePtr node) {
-        directoryPaths.insert(normalizeHref(abSetDoc->nodeContentAtXPath("./text()", node)));
+    home.principalAnswer->evaluateXPath("//carddav:directory-gateway/D:href", ([&](xmlNodePtr node) {
+        directoryPaths.insert(normalizeHref(home.principalAnswer->nodeContentAtXPath("./text()", node)));
     }));
 
     // Hit the home address book set to retrieve the individual address books (including ctag)
-    auto abSetContentsDoc = performXMLRequest(DAVService::Contacts, abSetURL, "PROPFIND",
+    auto abSetContentsDoc = performXMLRequest(DAVService::Contacts, home.url, "PROPFIND",
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
         "<d:propfind xmlns:d=\"DAV:\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\">"
         "<d:prop><d:resourcetype /><d:displayname /><cs:getctag /><d:current-user-privilege-set />"
@@ -785,7 +864,7 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
         abSetContentsDoc->evaluateXPath(".//D:resourcetype/carddav:directory", ([&](xmlNodePtr) { hasDirectoryType = true; }), node);
 
         AddressBookListing book;
-        book.url = (abHREF.find("://") == string::npos) ? replacePath(abSetURL, abHREF) : abHREF;
+        book.url = (abHREF.find("://") == string::npos) ? urlForHref(home.pathPrefix, home.url, abHREF) : abHREF;
         book.displayName = abSetContentsDoc->nodeContentAtXPath(".//D:displayname/text()", node);
         book.ctag = abSetContentsDoc->nodeContentAtXPath(".//cs:getctag/text()", node);
         book.markedDefault = (path == defaultPath) || (lowercased(lastSegment) == "default");
@@ -808,9 +887,11 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
     // order or the preference changes. One passed over, like Nextcloud's "Recently contacted"
     // synced before the preference existed, is replaced.
     size_t chosenIndex = preferredAddressBook(books);
-    if (existing && existing->url() != "") {
+    // Versions through 2.0.2 saved a book found through the "/" guess without the scheme.
+    const string heldURL = existing && existing->url() != "" ? withScheme(existing->url()) : "";
+    if (heldURL != "") {
         for (size_t i = 0; i < books.size(); i++) {
-            if (books[i].skipReason == "" && normalizeHref(books[i].url) == normalizeHref(existing->url())) {
+            if (books[i].skipReason == "" && normalizeHref(books[i].url) == normalizeHref(heldURL)) {
                 chosenIndex = i;
                 break;
             }
@@ -824,8 +905,8 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
 
     if (!existing) {
         existing = make_shared<ContactBook>(account->id() + "-default", account->id());
-    } else if (existing->url() != "" && existing->url() != chosen.url) {
-        logger->info("- Selected address book changed from {}, syncing it in full", existing->url());
+    } else if (heldURL != "" && heldURL != chosen.url) {
+        logger->info("- Selected address book changed from {}, syncing it in full", heldURL);
         removeContactsInBook(existing);
         existing->setCtag("");
         existing->setSyncToken("");
@@ -841,8 +922,9 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
 
 /*
  Removes every contact and group synced from this book. Called when a different address book is
- selected: an initial sync-collection only reports the members of the new book (RFC 6578
- section 3.4), so the previous book's cards would otherwise stay in the contact list.
+ selected, or the account's settings change: an initial sync-collection only reports the members of
+ the new book (RFC 6578 section 3.4), so the previous book's cards would otherwise stay in the
+ contact list.
 */
 void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
     auto contacts = store->findAll<Contact>(Query().equal("bookId", ab->id()));
@@ -863,110 +945,190 @@ void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
     logger->info("- Removed {} contacts and {} groups of the previous address book", contactCount, groups.size());
 }
 
-/*
- Performs CalDAV calendar home-set discovery via the identity server, .well-known
- redirect, current-user-principal PROPFIND, and calendar-home-set PROPFIND.
- Mirrors resolveAddressBook() but targets RFC 4791 CalDAV.
- Returns the calendar home-set URL, or "" if CalDAV is not available.
- Throws SyncException on transient errors; caller handles.
-*/
-string DAVWorker::resolveCalendarHomeURL() {
-    string caldavHost = "";
-    string calRoot = "";
-    string configured = account->caldavURL();
-
-    if (configured != "") {
-        // The user's own answer replaces the identity server's. With a path it is the service root;
-        // a bare host still goes through .well-known. Never cleartext: see wellKnownContextURL.
-        if (configured.find("://") == string::npos) {
-            configured = "https://" + configured;
-        }
-        if (configured.rfind("https://", 0) != 0) {
-            logger->warn("CalDAV: the configured server {} is not https, skipping calendar discovery", configured);
-            return "";
-        }
-        size_t pathStart = configured.find("/", strlen("https://"));
-        caldavHost = configured.substr(strlen("https://"), pathStart == string::npos ? string::npos : pathStart - strlen("https://"));
-        if (pathStart != string::npos && pathStart + 1 < configured.size()) {
-            calRoot = configured;
-        }
-    } else {
-        string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
-        string imapHost = account->IMAPHost();
-        json payload = {{"domain", domain}, {"imapHost", imapHost}};
-        json result = PerformJSONRequest(
-            CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str())
-        );
-        if (result.count("caldavHost")) {
-            caldavHost = result["caldavHost"].get<string>();
-        }
-    }
-    if (caldavHost == "") {
-        return "";
-    }
-
-    // .well-known/caldav redirect to find service root
-    long wellKnownStatus = 0;
-    bool rootIsGuess = false;
-    if (calRoot == "") {
-        calRoot = wellKnownContextURL(logger, caldavHost, "caldav", &wellKnownStatus);
-    }
-    if (calRoot == "" || calRoot.find("/.well-known") != string::npos) {
-        // With the scheme, so replacePath() resolves the principal's href against a full URL.
-        calRoot = "https://" + caldavHost + "/";
-        rootIsGuess = true;
-    }
-
-    // PROPFIND root → current-user-principal (RFC 5397)
-    auto principalDoc = principalAtDiscoveryRoot(this, DAVService::Calendar, calRoot, rootIsGuess && wellKnownAnswered(wellKnownStatus));
-    if (principalDoc == nullptr) {
-        logger->info("CalDAV: {} redirects and nothing names a service there, skipping calendar discovery", calRoot);
-        return "";
-    }
-    string calPrincipalURL = principalDoc->nodeContentAtXPath("//D:current-user-principal/D:href/text()");
-    if (calPrincipalURL.empty()) {
-        logger->info("CalDAV: server returned no current-user-principal, skipping calendar discovery");
-        return "";
-    }
-    cachedCalPrincipalPath = normalizeHref(calPrincipalURL);
-    calPathPrefix = unreportedPathPrefix(calRoot, principalDoc->nodeContentAtXPath("//D:response/D:href/text()"));
-    if (calPathPrefix != "") {
-        logger->info("CalDAV: the server's hrefs leave out {}, adding it to requests", calPathPrefix);
-    }
-    if (calPrincipalURL.find("://") == string::npos) {
-        calPrincipalURL = calendarURLForPath(calRoot, calPrincipalURL);
-    }
-
-    // PROPFIND principal → calendar-home-set (RFC 4791 §6.2.1). Depth 0: at Depth 1 Nextcloud also
-    // answers for the principal's calendar-proxy-read/-write children, and the last home set wins.
-    auto homeSetDoc = performXMLRequest(DAVService::Calendar, calPrincipalURL, "PROPFIND",
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-        "<d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
-        "<d:prop><c:calendar-home-set/></d:prop></d:propfind>",
-        "0");
-    string homeSetURL = homeSetDoc->nodeContentAtXPath("//caldav:calendar-home-set/D:href/text()");
-    if (homeSetURL.empty()) {
-        logger->info("CalDAV: server returned no calendar-home-set, skipping calendar discovery");
-        return "";
-    }
-    if (homeSetURL.find("://") == string::npos) {
-        homeSetURL = calendarURLForPath(calRoot, homeSetURL);
-    }
-
-    return homeSetURL;
+static HomeSet noHomeSet(const string & missing) {
+    HomeSet found;
+    found.missing = missing;
+    return found;
 }
 
 /*
- The account's calendars come from the server and login in its settings, or from discovery when it
- has none. Once those settings change, the calendars held belong to another server or account, and
- pruning in runCalendars() can't tell, since it trusts only a listing that names a calendar held here.
- So the settings are remembered, and a change removes the calendars and events held. Discovery's
- answers never remove anything: a 404 or a missing home set can be a server's bad day.
- Returns whether calendars were removed.
+ Discovers a service's home set (RFC 4791 section 6.2.1, RFC 6352 section 7.1.1) on the server the
+ user entered, or else on the host the identity server names for the account.
+ Throws SyncException on transient errors; the caller handles.
 */
-bool DAVWorker::forgetCalendarsOfAnotherServer() {
-    const string key = "caldav-settings-" + account->id();
-    const string current = json{{"url", account->caldavURL()}, {"username", account->caldavUsername()}}.dump();
+HomeSet DAVWorker::resolveHomeSet(DAVService service) {
+    const DiscoveryTerms & terms = discoveryTerms(service);
+    const string entered = account->enteredDAVServer(service).url;
+    HomeSet found;
+    if (entered != "") {
+        const string url = enteredHTTPSURL(entered);
+        found = url == "" ? noHomeSet("the entered server " + entered + " is not https") : homeSetOnEnteredServer(service, url);
+    } else {
+        const string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
+        const string host = davHostForDomain(terms, domain, account->IMAPHost());
+        found = host == "" ? noHomeSet("the identity server names no host") : homeSetOnHost(service, host, false);
+    }
+    if (found.url == "") {
+        logger->info("{}: {}, {}", terms.protocol, found.missing, terms.skipping);
+    }
+    return found;
+}
+
+/*
+ The home set at the address the user entered, elsewhere on its host, or on the host the identity
+ server names in the same domain. A refused login ends the search, so the user hears about it.
+*/
+HomeSet DAVWorker::homeSetOnEnteredServer(DAVService service, const string & url) {
+    const DiscoveryTerms & terms = discoveryTerms(service);
+    const string host = hostOfHTTPSURL(url);
+    HomeSet found;
+    std::exception_ptr withoutDAV = nullptr;   // thrown when nothing turns up elsewhere, so sync retries
+
+    size_t pathStart = url.find("/", strlen("https://"));
+    const bool hasPath = pathStart != string::npos && pathStart + 1 < url.size();
+    if (hasPath) {
+        // The address may be the other service's, on a host that serves the two apart (Synology's
+        // /caldav/ and /carddav/).
+        try {
+            found = homeSetFromRoot(service, url, false);
+        } catch (SyncException & e) {
+            if (answeredWithRedirect(e) && url.back() != '/') {
+                // As a server answers for a folder's address without its last slash.
+                return homeSetOnEnteredServer(service, url + "/");
+            }
+            if (answeredWithoutDAV(e)) {
+                withoutDAV = std::current_exception();
+            } else if (!answeredWithRedirect(e)) {
+                throw;
+            }
+            found = noHomeSet(e.key);
+        }
+        if (found.url != "") {
+            return found;
+        }
+        logger->info("{}: nothing at {} ({}), trying .well-known/{}", terms.protocol, url, found.missing, terms.wellKnown);
+    }
+
+    try {
+        found = homeSetOnHost(service, host, hasPath);
+    } catch (SyncException & e) {
+        if (!answeredWithoutDAV(e)) {
+            throw;
+        }
+        withoutDAV = std::current_exception();
+        found = noHomeSet(e.key);
+    }
+    if (found.url != "") {
+        return found;
+    }
+
+    // iCloud and Fastmail serve calendars and contacts on two hosts that don't mention each other.
+    // The login goes to the host named, so only one in the domain of the host entered will do.
+    const string domain = domainOfHost(host);
+    const string named = domain == "" ? "" : davHostForDomain(terms, domain, domain);
+    if (isHostInDomain(named, domain) && hostWithoutPort(named) != hostWithoutPort(host)) {
+        logger->info("{}: nothing at {} ({}), trying {}", terms.protocol, host, found.missing, named);
+        found = homeSetOnHost(service, named, false);
+    }
+    if (found.url == "" && withoutDAV) {
+        std::rethrow_exception(withoutDAV);
+    }
+    return found;
+}
+
+/*
+ The home set `host` names through .well-known or, failing that, the "/" guess (RFC 6764 section 6).
+ `nothingAtEnteredAddress`: the user entered another address on this host, and nothing was there.
+*/
+HomeSet DAVWorker::homeSetOnHost(DAVService service, const string & host, bool nothingAtEnteredAddress) {
+    long wellKnownStatus = 0;
+    bool rootIsGuess = false;
+    string root = wellKnownContextURL(logger, host, discoveryTerms(service).wellKnown, &wellKnownStatus);
+    if (root == "" || root.find("/.well-known") != string::npos) {
+        // With the scheme, so replacePath() resolves the principal's href against a full URL.
+        root = "https://" + host + "/";
+        rootIsGuess = true;
+    }
+
+    try {
+        return homeSetFromRoot(service, root, rootIsGuess && wellKnownAnswered(wellKnownStatus));
+    } catch (SyncException & e) {
+        // With nothing at the entered address, "/" is a website's, and its 401 or 403 says nothing
+        // about the DAV login.
+        if (!nothingAtEnteredAddress || !rootIsGuess || !answeredWithRefusal(e)) {
+            throw;
+        }
+        return noHomeSet(root + " refuses the request and nothing names a service there");
+    }
+}
+
+/*
+ The home set named by the current-user-principal (RFC 5397) at `root`. `rootIsGuess` is
+ principalAtDiscoveryRoot's.
+*/
+HomeSet DAVWorker::homeSetFromRoot(DAVService service, const string & root, bool rootIsGuess) {
+    const DiscoveryTerms & terms = discoveryTerms(service);
+    try {
+        auto principalDoc = principalAtDiscoveryRoot(this, service, root, rootIsGuess);
+        if (principalDoc == nullptr) {
+            return noHomeSet(root + " redirects and nothing names a service there");
+        }
+        string principalURL = principalDoc->nodeContentAtXPath("//D:current-user-principal/D:href/text()");
+        if (principalURL.empty()) {
+            return noHomeSet("server returned no current-user-principal");
+        }
+        HomeSet found;
+        found.principalPath = normalizeHref(principalURL);
+        found.pathPrefix = unreportedPathPrefix(root, principalDoc->nodeContentAtXPath("//D:response/D:href/text()"));
+        if (found.pathPrefix != "") {
+            logger->info("{}: the server's hrefs leave out {}, adding it to requests", terms.protocol, found.pathPrefix);
+        }
+        if (principalURL.find("://") == string::npos) {
+            principalURL = urlForHref(found.pathPrefix, root, principalURL);
+        }
+
+        // Depth 0: at Depth 1 Nextcloud also answers for the principal's calendar-proxy-read/-write
+        // children, and the last home set wins.
+        found.principalAnswer = performXMLRequest(service, principalURL, "PROPFIND", terms.homeSetQuery, "0");
+        found.url = found.principalAnswer->nodeContentAtXPath(terms.homeSetXPath);
+        if (found.url.empty()) {
+            return noHomeSet(string("server returned no ") + terms.homeSet);
+        }
+        if (found.url.find("://") == string::npos) {
+            found.url = urlForHref(found.pathPrefix, root, found.url);
+        }
+        return found;
+    } catch (SyncException & e) {
+        if (!answeredNotThere(e)) {
+            throw;
+        }
+        return noHomeSet(e.key);
+    }
+}
+
+void DAVWorker::discoverCalendarHome() {
+    const HomeSet home = resolveHomeSet(DAVService::Calendar);
+    cachedCalendarHomeURL = home.url;
+    cachedCalPrincipalPath = home.principalPath;
+    calPathPrefix = home.pathPrefix;
+    calendarsDiscoveryComplete = true;
+}
+
+/*
+ The account's calendars and contacts come from the server and login in its settings, or from
+ discovery when it has none. Once those settings change, the ones held belong to another server or
+ account, and sync can't tell: pruning in runCalendars() trusts only a listing that names a calendar
+ held here, and resolveAddressBook() keeps its book when it finds no other. So the settings are
+ remembered, and a change removes what the service holds. Discovery's answers never remove anything:
+ a 404 or a missing home set can be a server's bad day.
+ Returns whether anything was removed.
+*/
+bool DAVWorker::forgetDataOfAnotherServer(DAVService service) {
+    const string key = string(discoveryTerms(service).wellKnown) + "-settings-" + account->id();
+    const EnteredDAVServer entered = account->enteredDAVServer(service);
+    // Blank for the IMAP username, entered or not: that is the same login.
+    const string username = entered.username == account->IMAPUsername() ? "" : entered.username;
+    const string current = json{{"url", entered.url}, {"username", username}}.dump();
     string previous = store->getKeyValue(key);
     if (previous == "") {
         // Accounts synced before these settings existed used discovery.
@@ -975,19 +1137,34 @@ bool DAVWorker::forgetCalendarsOfAnotherServer() {
     if (previous == current) {
         return false;
     }
+    const bool removed = service == DAVService::Calendar ? removeCalendarsHeld() : removeAddressBookHeld();
+    store->saveKeyValue(key, current);
+    return removed;
+}
+
+bool DAVWorker::removeCalendarsHeld() {
     auto calendars = store->findAll<Calendar>(Query().equal("accountId", account->id()));
     for (auto & calendar : calendars) {
         size_t removed = store->removeCalendarAndEvents(calendar.get());
         logger->info("Removed calendar '{}' and its {} events; the account's calendar settings changed",
                      calendar->name(), removed);
     }
-    store->saveKeyValue(key, current);
     return !calendars.empty();
 }
 
+bool DAVWorker::removeAddressBookHeld() {
+    auto book = store->find<ContactBook>(Query().equal("accountId", account->id()));
+    if (book == nullptr || book->source() != CARDDAV_SYNC_SOURCE) {
+        return false;
+    }
+    removeContactsInBook(book);
+    store->remove(book.get());
+    logger->info("Removed the address book at {}; the account's contacts settings changed", book->url());
+    return true;
+}
+
 string DAVWorker::calendarURLForPath(const string & baseURL, const string & path) {
-    if (calPathPrefix == "") return replacePath(baseURL, path);
-    return replacePath(baseURL, calPathPrefix + (path.find("/") == 0 ? path : "/" + path));
+    return urlForHref(calPathPrefix, baseURL, path);
 }
 
 string DAVWorker::resolvedCalendarURL(const string & calPath) {
@@ -1005,11 +1182,10 @@ string DAVWorker::resolvedCalendarURL(const string & calPath) {
     // runCalendars() call having populated the cache).
     if (!calendarsDiscoveryComplete) {
         // The calendar of the event being written may belong to the previous server.
-        if (forgetCalendarsOfAnotherServer()) {
+        if (forgetDataOfAnotherServer(DAVService::Calendar)) {
             throw SyncException("calendar-server-changed", "The account's calendar server has changed", false);
         }
-        cachedCalendarHomeURL = resolveCalendarHomeURL();
-        calendarsDiscoveryComplete = true;
+        discoverCalendarHome();
     }
     if (cachedCalendarHomeURL.empty()) {
         throw SyncException("no-caldav", "CalDAV is not available for this account", false);
@@ -1017,11 +1193,22 @@ string DAVWorker::resolvedCalendarURL(const string & calPath) {
     return calendarURLForPath(cachedCalendarHomeURL, calPath);
 }
 
-void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
-    shared_ptr<ContactBook> ab = store->find<ContactBook>(Query().equal("accountId", account->id()));
-
+// The address book a contact task writes to, or nullptr when the account has none.
+shared_ptr<ContactBook> DAVWorker::addressBookForWrite() {
+    // The contact being written may belong to the previous server.
+    if (forgetDataOfAnotherServer(DAVService::Contacts)) {
+        throw SyncException("contacts-server-changed", "The account's contacts server has changed", false);
+    }
+    auto ab = store->find<ContactBook>(Query().equal("accountId", account->id()));
     if (ab == nullptr) {
         logger->warn("No address book found.");
+    }
+    return ab;
+}
+
+void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
+    shared_ptr<ContactBook> ab = addressBookForWrite();
+    if (ab == nullptr) {
         return;
     }
 
@@ -1036,7 +1223,7 @@ void DAVWorker::writeAndResyncContact(shared_ptr<Contact> contact) {
 
     } else {
         try {
-        performVCardRequest(replacePath(ab->url(), href), "PUT", vcf, contact->etag());
+        performVCardRequest(urlForCard(ab->url(), href), "PUT", vcf, contact->etag());
         } catch (SyncException & e) {
             if (e.key.find("403") != string::npos) {
                 // silently continue so our "Bad" vcard is immediately reverted below.
@@ -1084,11 +1271,8 @@ void DAVWorker::deleteContact(shared_ptr<Contact> contact) {
         return;
     }
 
-    shared_ptr<ContactBook> ab = store->find<ContactBook>(Query().equal("accountId", account->id()));
-    string vcf = contact->info()["vcf"].get<string>();
-    
+    shared_ptr<ContactBook> ab = addressBookForWrite();
     if (ab == nullptr) {
-        logger->warn("No address book found.");
         return;
     }
 
@@ -1103,7 +1287,7 @@ void DAVWorker::deleteContact(shared_ptr<Contact> contact) {
        return;
     }
     
-    performVCardRequest(replacePath(ab->url(), href), "DELETE", "", contact->etag());
+    performVCardRequest(urlForCard(ab->url(), href), "DELETE", "", contact->etag());
     store->remove(contact.get());
 }
 
@@ -1267,7 +1451,7 @@ bool DAVWorker::runForAddressBookWithSyncToken(shared_ptr<ContactBook> ab, int r
 
     string syncToken = ab->syncToken();
     bool isInitialSync = syncToken.empty();
-    const string bookPath = normalizeHref(ab->url().find("://") == string::npos ? "https://" + ab->url() : ab->url());
+    const string bookPath = normalizeHref(withScheme(ab->url()));
 
     // Accumulated data across pagination requests
     vector<string> neededHrefs;
@@ -1712,20 +1896,11 @@ void DAVWorker::runCalendars() {
         calendarHomeURL = calHost + calPrincipal;
     } else {
         if (!calendarsDiscoveryComplete) {
-            forgetCalendarsOfAnotherServer();
+            forgetDataOfAnotherServer(DAVService::Calendar);
             try {
                 logger->info("Performing CalDAV calendar home-set discovery");
-                cachedCalendarHomeURL = resolveCalendarHomeURL();
-                calendarsDiscoveryComplete = true;
+                discoverCalendarHome();
             } catch (SyncException & e) {
-                if (e.key.find("404") != string::npos ||
-                    e.key.find("405") != string::npos ||
-                    e.key.find("406") != string::npos) {
-                    logger->info("CalDAV not supported by server ({}), skipping calendar sync", e.key);
-                    calendarsDiscoveryComplete = true;
-                    cachedCalendarHomeURL = "";
-                    return;
-                }
                 if (e.isOffline()) {
                     // Do NOT set calendarsDiscoveryComplete — a transient network failure
                     // should not permanently suppress CalDAV for the process lifetime.
@@ -1762,9 +1937,8 @@ void DAVWorker::runCalendars() {
     try {
         calendarSetDoc = performXMLRequest(DAVService::Calendar, calendarHomeURL, "PROPFIND", propfindQuery);
     } catch (SyncException & e) {
-        // Handle servers that don't support CalDAV (return 404 Not Found, 405 Method Not Allowed,
-        // or 406 Not Acceptable). Log the error and skip calendar sync rather than crashing.
-        if (e.key.find("404") != string::npos || e.key.find("405") != string::npos || e.key.find("406") != string::npos) {
+        // Handle servers that don't support CalDAV. Log the error and skip calendar sync rather than crashing.
+        if (answeredNotThere(e)) {
             logger->info("CalDAV not supported by server ({}), skipping calendar sync", e.key);
             return;
         }
@@ -1788,8 +1962,7 @@ void DAVWorker::runCalendars() {
     // Every response counts as listed, not only those passing the VEVENT filter: a 207 is
     // per-resource (RFC 4918 section 9.1), so an error propstat is not an unlisted calendar.
     // The home collection answers for itself too, and never counts.
-    string homePath = normalizeHref(
-        calendarHomeURL.find("://") == string::npos ? "https://" + calendarHomeURL : calendarHomeURL);
+    string homePath = normalizeHref(withScheme(calendarHomeURL));
     const string homePrefix = normalizeHref(calPathPrefix);
     if (homePrefix != "" && homePath.rfind(homePrefix + "/", 0) == 0) {
         homePath = homePath.substr(homePrefix.size());   // the hrefs it is compared with lack it
@@ -2451,12 +2624,11 @@ bool DAVWorker::runForCalendarWithSyncToken(string calendarId, string url, share
 // WWW-Authenticate. This is more efficient (avoids an extra round-trip) and sidesteps
 // all server-specific header formatting quirks.
 const string DAVWorker::getAuthorizationHeader(DAVService service) {
-    // A calendar login of its own (a NAS or Nextcloud apart from the mail host) is used for
-    // calendar requests only, and then the mail password never goes to the calendar server.
-    // Contacts keep the mail login.
-    if (service == DAVService::Calendar && account->caldavPassword() != "") {
-        string username = account->caldavUsername() != "" ? account->caldavUsername() : account->IMAPUsername();
-        string plain = username + ":" + account->caldavPassword();
+    // A login of its own (a NAS or Nextcloud apart from the mail host) goes to the services set to
+    // use the entered server, and then the mail password never goes to them.
+    const EnteredDAVServer entered = account->enteredDAVServer(service);
+    if (entered.password != "") {
+        string plain = entered.username + ":" + entered.password;
         string encoded = MailUtils::toBase64(plain.c_str(), strlen(plain.c_str()));
         return "Authorization: Basic " + encoded;
     }
@@ -2475,7 +2647,7 @@ shared_ptr<DavXML> DAVWorker::performXMLRequest(DAVService service, string _url,
     // Apply rate limiting delay before making request (RFC 6585/7231 compliance)
     applyRateLimitDelay();
 
-    string url = _url.find("http") != 0 ? "https://" + _url : _url;
+    string url = httpsURL(_url);
 
     // HTTP Protocol Quirk: HTTP/2 Multiplexing Authentication Failures
     // The Baikal server (specifically the chulka/baikal:nginx Docker image) can fail
@@ -2532,7 +2704,7 @@ shared_ptr<DavXML> DAVWorker::performXMLRequest(DAVService service, string _url,
 }
 
 string DAVWorker::performVCardRequest(string _url, string method, string vcard, ETAG existingEtag) {
-    string url = _url.find("http") != 0 ? "https://" + _url : _url;
+    string url = httpsURL(_url);
     
     // Note: fetched before allocating requestData, because an OAuth token refresh can throw.
     string authorization = getAuthorizationHeader(DAVService::Contacts);
@@ -2565,7 +2737,7 @@ string DAVWorker::performVCardRequest(string _url, string method, string vcard, 
 }
 
 string DAVWorker::performICSRequest(string _url, string method, string icsData, ETAG existingEtag) {
-    string url = _url.find("http") != 0 ? "https://" + _url : _url;
+    string url = httpsURL(_url);
 
     // Note: fetched before allocating requestData, because an OAuth token refresh can throw.
     string authorization = getAuthorizationHeader(DAVService::Calendar);

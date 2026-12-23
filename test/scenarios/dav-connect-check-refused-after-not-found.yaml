@@ -1,0 +1,19 @@
+name: dav-connect-check-refused-after-not-found
+description: >
+  The server entered has no calendars and refuses the login for contacts. Unticking Calendar wouldn't
+  get the account connected, so "Connect Account" reports the refused login.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: split-hosts, dav_url: "carddav.elsewhere.test:{port}"}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+  - restart: {settings: {dav_password: mistyped}}
+expect:
+  test_auth:
+    error: ErrorAuthentication
+    error_service: carddav
+    # Stopped before SMTP, whose check sends the user a test email on every try.
+    log_absent: ["----------SMTP----------"]
+  running: true

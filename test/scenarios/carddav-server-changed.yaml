@@ -1,0 +1,26 @@
+name: carddav-server-changed
+description: >
+  The DAV settings are cleared after contacts synced from a server of their own. The restarted
+  engine discovers the mail host's server, which has no address book, so the previous server's
+  address book and contacts are removed. Kept, they would go on syncing from that server with the
+  mail password, which the harness fails a scenario for.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, dav: radicale, separate_dav: {personality: nextcloud, username: dav-user, password: dav-pass}}
+mailboxes:
+  INBOX: {messages: 1}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  # The first contact pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}, contacts: {carddav: {uid-pat: Pat}}}, timeout: 60}
+  - restart: {settings: {dav_url: null, dav_username: null, dav_password: null}}
+  - wait: {log: "Removed the address book at .*; the account's contacts settings changed", timeout: 60}
+  # The pass syncs contacts, then calendars, which it now looks for on the mail host.
+  - wait: {expect: {dav: {requests: {"^GET /.well-known/caldav$": 1}}}, timeout: 30}
+expect:
+  contacts: {carddav: {uid-pat: null}, books: {carddav: 0}}
+  running: true

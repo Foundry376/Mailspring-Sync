@@ -1,0 +1,25 @@
+name: carddav-server-not-for-contacts
+description: >
+  Contacts synced from a server of their own until the user stops using that server for contacts. The
+  restarted engine removes its address book and looks on the mail host with the mail login; kept, it
+  would go on syncing with that server, which the mail password must never reach.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, dav: radicale, separate_dav: {personality: nextcloud, username: dav-user, password: dav-pass}}
+mailboxes:
+  INBOX: {messages: 1}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  # The first contact pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}, contacts: {carddav: {uid-pat: Pat}}}, timeout: 60}
+  - restart: {settings: {dav_contacts: false}}
+  - wait: {log: "Removed the address book at .*; the account's contacts settings changed", timeout: 60}
+  # On the mail host, where nothing was looked for before.
+  - wait: {expect: {dav: {requests: {"^GET /.well-known/carddav$": 1}}}, timeout: 30}
+expect:
+  contacts: {carddav: {uid-pat: null}, books: {carddav: 0}}
+  running: true

@@ -350,11 +350,39 @@ void runMicrosoftContactsWorker() {
     }
 }
 
+// Set when the server the user entered refuses its login for the service: no pass or refresh sends
+// that login for it again this session. One each, since an app password can cover just one of them.
+static atomic<bool> calendarLoginRefused { false };
+static atomic<bool> contactsLoginRefused { false };
+
+static bool isAuthenticationFailure(const SyncException & ex) {
+    return ex.key.find("Code: 403") != string::npos ||
+           ex.key.find("Code: 401") != string::npos ||
+           ex.debuginfo.find("invalid_grant") != string::npos;
+}
+
+// Called when runCalendars() or runContacts() throws. True, with the service's flag set, when the
+// failure is the server the user entered refusing its login; the caller then stops there. Anything
+// else is the caller's to handle.
+static bool noteLoginRefused(DAVService service, const SyncException & ex, shared_ptr<Account> account) {
+    const bool calendars = service == DAVService::Calendar;
+    const EnteredDAVServer entered = account->enteredDAVServer(service);
+    if (!isAuthenticationFailure(ex) || (entered.url == "" && entered.password == "")) {
+        return false;
+    }
+    if (!(calendars ? calendarLoginRefused : contactsLoginRefused).exchange(true)) {
+        spdlog::get("logger")->info(calendars ? "Stopping calendar sync - the calendar server refused its login."
+                                              : "Stopping contact sync - the contacts server refused its login.");
+    }
+    return true;
+}
+
 // A contacts failure must not cost the pass its calendar sync. A CardDAV server that refuses
 // part of the account (a 401/403 on its root PROPFIND or a directory address book) would
 // otherwise read as a failed sign-in in runCalContactsSyncWorker and stop calendar sync for
-// the session. Contacts are retried on the contact cadence; offline and Google quota errors
-// still go to the loop, whose handling covers calendar sync as well.
+// the session. Contacts are retried on the contact cadence, unless the server the user entered
+// refused its login; offline and Google quota errors still go to the loop, whose handling covers
+// calendar sync as well.
 void runContactsWorkers() {
     try {
         if (contactsWorker) {
@@ -363,37 +391,19 @@ void runContactsWorkers() {
         if (microsoftContactsWorker) {
             runMicrosoftContactsWorker();
         }
-        davWorker->runContacts();
+        if (!contactsLoginRefused) {
+            davWorker->runContacts();
+        }
     } catch (SyncException & ex) {
         if (ex.isOffline() || ex.debuginfo.find("dailyLimitExceeded") != string::npos) {
             throw;
         }
         exceptions::logCurrentExceptionWithStackTrace();
+        if (noteLoginRefused(DAVService::Contacts, ex, davWorker->account)) {
+            return;
+        }
         spdlog::get("logger")->warn("-X Contact sync failed; retrying on the contact cadence: {} {}", ex.key, ex.debuginfo);
     }
-}
-
-// Set when a calendar server the user entered refuses its login: no calendar pass or refresh sends
-// that login again this session.
-static atomic<bool> calendarLoginRefused { false };
-
-static bool isAuthenticationFailure(const SyncException & ex) {
-    return ex.key.find("Code: 403") != string::npos ||
-           ex.key.find("Code: 401") != string::npos ||
-           ex.debuginfo.find("invalid_grant") != string::npos;
-}
-
-// Calendar passes and refreshes both call this when runCalendars() throws. True, with
-// calendarLoginRefused set, when the failure is a calendar server the user entered refusing its
-// login; the caller then stops there. Anything else is the caller's to handle.
-static bool noteCalendarLoginRefused(const SyncException & ex, shared_ptr<Account> account) {
-    if (!isAuthenticationFailure(ex) || (account->caldavURL() == "" && account->caldavPassword() == "")) {
-        return false;
-    }
-    if (!calendarLoginRefused.exchange(true)) {
-        spdlog::get("logger")->info("Stopping calendar sync - the calendar server refused its login.");
-    }
-    return true;
 }
 
 void runCalContactsSyncWorker() {
@@ -435,9 +445,8 @@ void runCalContactsSyncWorker() {
                 try {
                     davWorker->runCalendars();
                 } catch (SyncException & ex) {
-                    // Contacts use neither a calendar server nor a password the user entered, so they keep
-                    // syncing when that server refuses the login.
-                    if (!noteCalendarLoginRefused(ex, davWorker->account)) {
+                    // Contacts keep syncing: runContactsWorkers handles their own failures.
+                    if (!noteLoginRefused(DAVService::Calendar, ex, davWorker->account)) {
                         throw;
                     }
                     exceptions::logCurrentExceptionWithStackTrace();
@@ -490,35 +499,73 @@ static json _rejectedCertificate(string service, string host, unsigned int port,
     return certificate;
 }
 
-// Whether the calendar server entered in the account's settings answers with a calendar home.
+static string _notFoundError(DAVService service) {
+    return service == DAVService::Calendar ? "ErrorCalendarNotFound" : "ErrorContactsNotFound";
+}
+
+// Whether the server entered in the account's settings answers with a calendar or address book home.
 // Returns "" when it does, or the error code for the client: the certificate is not trusted,
-// the login is refused, nothing names a calendar there, or the server can't be reached.
-// Only a server the user entered is checked: a calendar problem never stops mail sync, so a
-// discovered one isn't the user's to fix here.
-static string _testCalendarServer(shared_ptr<Account> account) {
+// the login is refused, nothing names the service there, or the server can't be reached.
+static string _testDAVService(DAVService service, shared_ptr<Account> account) {
+    const bool calendars = service == DAVService::Calendar;
     try {
         DAVWorker worker(account);
-        string home = worker.resolveCalendarHomeURL();
-        if (home == "") {
-            alogger.log("No calendar home was found at " + account->caldavURL() + ".\n");
-            return "ErrorCalendarNotFound";
+        const HomeSet home = worker.resolveHomeSet(service);
+        if (home.url == "") {
+            alogger.log(string("No ") + (calendars ? "calendar" : "address book") + " home was found at " + account->enteredDAVServer(service).url + ": " + home.missing + ".\n");
+            return _notFoundError(service);
         }
-        alogger.log("Calendar home: " + home + "\n");
+        alogger.log((calendars ? "Calendar home: " : "Address book home: ") + home.url + "\n");
         return "";
     } catch (SyncException & ex) {
         alogger.log(ex.key + ": " + ex.debuginfo + "\n");
         if (ex.key == curl_easy_strerror(CURLE_PEER_FAILED_VERIFICATION)) {
-            return "ErrorCalendarCertificate";
+            return calendars ? "ErrorCalendarCertificate" : "ErrorContactsCertificate";
         }
         if (ex.key.find("Code: 401") != string::npos || ex.key.find("Code: 403") != string::npos) {
             return "ErrorAuthentication";
         }
-        if (ex.key.find("Code: 404") != string::npos || ex.key.find("Code: 405") != string::npos ||
-            ex.key.find("Code: 406") != string::npos) {
-            return "ErrorCalendarNotFound";
+        // A web page, or a server that doesn't know the request (Zoho's calendar host).
+        if (ex.key == "Unable to parse CalDav XML" || ex.key.find("Code: 501") != string::npos) {
+            return _notFoundError(service);
         }
         return "ErrorConnection";
     }
+}
+
+// Checks the entered server for each service set to use it. Returns "" or the error code for the
+// client, with the service it is about in `errorService`. A service that isn't found doesn't stop the
+// other's check, so the user learns which one the server lacks, or that it has neither.
+// Only a server the user entered is checked: a calendar or contacts problem never stops mail sync,
+// so a discovered one isn't the user's to fix here.
+static string _testDAVServer(shared_ptr<Account> account, string & errorService) {
+    string missing = "";
+    string missingService = "";
+    for (DAVService service : {DAVService::Calendar, DAVService::Contacts}) {
+        const bool calendars = service == DAVService::Calendar;
+        if (account->enteredDAVServer(service).url == "") {
+            continue;
+        }
+        alogger.log(calendars ? "\n\n----------CALDAV----------\n" : "\n\n----------CARDDAV----------\n");
+        errorService = calendars ? "caldav" : "carddav";
+        const string error = _testDAVService(service, account);
+        if (error == "") {
+            continue;
+        }
+        if (error != _notFoundError(service)) {
+            return error;
+        }
+        if (missing != "") {
+            errorService = "dav";
+            return "ErrorDAVNotFound";
+        }
+        missing = error;
+        missingService = errorService;
+    }
+    if (missing != "") {
+        errorService = missingService;
+    }
+    return missing;
 }
 
 int runTestAuth(shared_ptr<Account> account, string & errorService) {
@@ -540,7 +587,7 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
     json certificates = json::array();
     string containerFolderPath = account->containerFolder();
     string mainPrefix = "";
-    string calendarError = "";
+    string davError = "";
     
     
     // imap
@@ -600,15 +647,11 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
         goto done;
     }
 
-    // calendar, before SMTP: checking SMTP sends the user a test email, so a calendar problem
-    // must stop the test before it does, or every retry sends one more.
-    if (account->caldavURL() != "") {
-        alogger.log("\n\n----------CALDAV----------\n");
-        errorService = "caldav";
-        calendarError = _testCalendarServer(account);
-        if (calendarError != "") {
-            goto done;
-        }
+    // calendar and contacts, before SMTP: checking SMTP sends the user a test email, so a problem
+    // with either must stop the test before it does, or every retry sends one more.
+    davError = _testDAVServer(account, errorService);
+    if (davError != "") {
+        goto done;
     }
 
     if (account->sendsViaGraph()) {
@@ -689,12 +732,12 @@ done:
         {"log", alogger.accumulated},
         {"account", nullptr}
     };
-    if (err == ErrorNone && calendarError == "") {
+    if (err == ErrorNone && davError == "") {
         resp["account"] = account->toJSON();
         cout << resp.dump();
         return 0;
-    } else if (calendarError != "") {
-        resp["error"] = calendarError;
+    } else if (davError != "") {
+        resp["error"] = davError;
         cout << resp.dump();
         return 1;
     } else {
@@ -1190,7 +1233,7 @@ void runListenOnMainThread(shared_ptr<Account> account) {
                                 // A refresh can be the first to reach an entered server with a wrong
                                 // password; once refused, no later refresh or pass sends it again.
                                 exceptions::logCurrentExceptionWithStackTrace();
-                                noteCalendarLoginRefused(ex, account);
+                                noteLoginRefused(DAVService::Calendar, ex, account);
                             } catch (...) {
                                 // A refresh failing must not take the process down; the periodic
                                 // worker retries on its own schedule.

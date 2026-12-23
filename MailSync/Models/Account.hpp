@@ -23,6 +23,17 @@ using namespace nlohmann;
 using namespace std;
 using namespace mailcore;
 
+// The service a DAV request belongs to, which decides its server and login.
+enum class DAVService { Contacts, Calendar };
+
+// The DAV server and login the user entered, as one service uses them: all blank when it isn't set
+// to use them, and then it has discovery and the IMAP login.
+struct EnteredDAVServer {
+    string url;        // "" to discover the server
+    string username;   // the IMAP username when none was entered; "" without a password
+    string password;   // "" to use the IMAP login
+};
+
 class Account : public MailModel {
     
 public:
@@ -74,13 +85,7 @@ public:
     
     string containerFolder();
 
-    // The CalDAV server the user entered, or "" to discover one.
-    string caldavURL();
-
-    // A login for the calendar server only, or "" to use the IMAP login. An empty username with
-    // a password set means the IMAP username.
-    string caldavUsername();
-    string caldavPassword();
+    EnteredDAVServer enteredDAVServer(DAVService service);
 };
 
 #endif /* Account_hpp */

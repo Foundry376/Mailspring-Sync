@@ -1,0 +1,29 @@
+name: caldav-server-not-for-calendars
+description: >
+  Calendars synced from a server of their own, with its own login, until the user stops using that
+  server for calendars. The restarted engine removes that server's calendars and discovers the
+  mail host's instead, with the mail login.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale, separate_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass, contacts: false}}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+steps:
+  - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
+  # On the mail host, which the engine hasn't looked at for calendars yet.
+  - server.dav_create_calendar: {collection: home, name: Home}
+  - server.dav_put: {collection: home, resource: dentist.ics, data: {uid: uid-dentist, summary: Dentist, start: 20261022T090000Z, end: 20261022T100000Z}}
+  - restart: {settings: {dav_calendar: false}}
+  - wait: {log: "Removed calendar 'Work' and its 1 events; the account's calendar settings changed", timeout: 60}
+  - wait: {expect: {calendars: {Home: {}}, event_count: 1}, timeout: 30}
+expect:
+  calendars: {Home: {}}
+  log_absent: ["Stopping calendar sync", "Stopping sync - unable to authenticate"]
+  running: true

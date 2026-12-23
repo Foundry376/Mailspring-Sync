@@ -1,0 +1,36 @@
+name: carddav-contact-write
+description: >
+  An edited contact is PUT and a deleted one DELETEd, also on a server behind a proxy that answers
+  at /servlet/dav/ with hrefs that leave that prefix out: the address book and its cards are
+  requested at the prefixed URLs, and rows keep the hrefs the server gave. The worker made for each
+  task hasn't run discovery, which is where contact sync learns the prefix.
+source: Open-Xchange at domainFactory, December 2026
+servers:
+  - {fake: dovecot, dav: radicale}
+  - {fake: dovecot, dav: proxy-mount, dav_url: "https://{host}/servlet/dav/"}
+mailboxes:
+  INBOX: {messages: 1}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+      sam.vcf: {uid: uid-sam, name: Sam, email: sam@example.net}
+steps:
+  # The first contact pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}}, timeout: 60}
+  - client.task:
+      __cls: SyncbackContactTask
+      card_of: uid-pat
+      vcf_replace: [["FN:Pat", "FN:Pat Doe"]]
+    as: edit
+  - wait: {task: edit}
+  - client.task: {__cls: DestroyContactTask, cards_of: [uid-sam]}
+    as: delete
+  - wait: {task: delete}
+expect:
+  task_error: {edit: null, delete: null}
+  dav:
+    holds: {people: {pat.vcf: {has: ["FN:Pat Doe"]}, sam.vcf: null}}
+  contacts_match_server: {}
+  running: true

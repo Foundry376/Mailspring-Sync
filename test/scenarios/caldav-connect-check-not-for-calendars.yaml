@@ -1,0 +1,17 @@
+name: caldav-connect-check-not-for-calendars
+description: >
+  A server entered for contacts only is checked for an address book and not for a calendar when the
+  account is connected.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: radicale, separate_dav: {password: contacts-pass, calendar: false}}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: null
+    log: ["Address book home: https://", "----------SMTP----------"]
+    log_absent: ["----------CALDAV----------"]
+  running: true

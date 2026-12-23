@@ -5,7 +5,7 @@ description: >
   would only mean a calendar that never syncs.
 source: https://github.com/Foundry376/Mailspring/issues/3174 (Synology Calendar on a NAS)
 servers:
-  - {fake: dovecot, smtp: true, dav: radicale, calendar_dav: {password: calendar-pass, self_signed: true}}
+  - {fake: dovecot, smtp: true, dav: radicale, separate_dav: {password: calendar-pass, self_signed: true, contacts: false}}
 mailboxes:
   INBOX: {messages: 1}
 steps:

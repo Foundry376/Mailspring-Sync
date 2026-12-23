@@ -102,6 +102,7 @@ Steps:
 | `server.flags: {..., per_message: true}` | one STORE per UID, so HIGHESTMODSEQ advances once per message - how a modseq gap larger than one grows on a real server (used by `modseq-truncation`) |
 | `client.task: {__cls: ChangeFolderTask, messages: {mailbox, uids}, folder: Archive}` | `Actions.queueTask` on stdin; `messages` resolve to engine ids (`{mailbox, uids}`, or `{header_message_ids: [...]}` for rows without a server placement such as a local draft), `threads: {mailbox, uids}` to their `threadIds`, `folder`/`labelsTo*` to Folder JSON, `sourceFolders: [paths]` to `sourceFolderIds` |
 | `client.task: {__cls: SyncbackEventTask, event_of: "icsuid\|rid", ics_replace: [[from, to]]}` | an edit of that Event row as the client sends it, each `from` (found exactly once) replaced in its ICS; `event_like: label` edits the event an earlier task sent instead, as Undo sends its snapshot; `calendar_of: name` makes `event` a new event on that calendar; `events_of: ["icsuid\|rid"]` gives a `DestroyEventTask` its rows (`graph-calendar-event-*`) |
+| `client.task: {__cls: SyncbackContactTask, card_of: id, vcf_replace: [[from, to]]}` | the same for an address-book Contact row and its vCard; `cards_of: [id]` gives a `DestroyContactTask` its rows (`carddav-contact-write`) |
 | `client.undo_task: {of: label}` | queue the undo of a completed task from its stored data, as `UndoRedoStore` does: for a `ChangeFolderTask` the engine-written `undoPlacements` become `restorePlacements` and the original destination its `sourceFolderIds` |
 | `client.need_bodies`, `client.wake`, `client.sync_calendar` | the other stdin commands (`sync_calendar` runs a calendar pass now, as the calendar's refresh does) |
 | `client.close_stdin: {}` | close stdin without a signal, as a client that exits or crashes leaves mailsync orphaned (`orphaned-by-client`) |
@@ -276,16 +277,22 @@ address_books:
 
 An event or card may also be its whole iCalendar or vCard text.
 
-`caldav_url: "https://{host}/path/"` on the entry sets the account's own CalDAV address, which the
-engine uses instead of discovery; `{host}` is the fake's host and port.
+`dav_url: "https://{host}/path/"` on the entry sets the account's own DAV address, which the engine
+uses instead of asking the identity server; `{host}` is the fake's host and port. Any other host
+name reaches the fake too, with `{port}`, if its certificate has the name
+(`certificates/make_local_ca.sh`), as `split-hosts` needs. A scenario's top-level `identity:` is the
+Mailspring ID the engine starts with; without one the user is signed out.
 
-`calendar_dav: {personality, username, password}` on the entry adds a calendar server of its own,
-apart from the mail host, that accepts only that login. It holds the `calendars`; the account gets
-its address as `caldav_url` and the login as `caldav_username` and `caldav_password` (no username:
-the mail username). `dav` keeps the address books. After every such scenario the harness fails it
-if the mail password reached the calendar server. `dav: {server: calendar, ...}` checks that server.
-`self_signed: true` gives it a certificate the engine doesn't trust, and `entered_password:` puts
-that password in the account instead of the right one.
+`separate_dav: {personality, username, password}` on the entry adds a DAV server of its own,
+apart from the mail host, that accepts only that login. It holds the `calendars` and
+`address_books`; the account gets its address as `dav_url` and the login as `dav_username` and
+`dav_password` (no username: the mail username). `calendar: false` or `contacts: false`, the
+client's unticked boxes, leaves those collections on `dav` and sets `dav_calendar` or
+`dav_contacts`. After every such scenario the harness fails it if the mail password reached the
+separate server. `dav: {server: calendar, ...}` checks the server holding the calendars, and
+`server: address_book` the one holding the address books.
+`path: /dav/` is entered after its host, `self_signed: true` gives it a certificate the engine
+doesn't trust, and `entered_password:` puts that password in the account instead of the right one.
 
 - **Oracle.** `calendars_match_server: {}` and `contacts_match_server: {}` compare the engine's
   rows with the server's collections, hrefs and etags, as `db_matches_server` does for mail;
@@ -312,7 +319,7 @@ that password in the account instead of the right one.
   probe there before relying on new behaviour in the fake.
 - Each run's `dav.log` lists every request the engine made.
 
-Not covered yet: a sync-collection answered with an HTTP 507, 429 / 503 with Retry-After, contact writes,
+Not covered yet: a sync-collection answered with an HTTP 507, 429 / 503 with Retry-After, new contacts,
 the Google-only paths, percent-encoded and absolute hrefs, and real servers as kinds of their own
 (Cyrus, already in `servers/`, also serves CalDAV and CardDAV).
 
@@ -458,10 +465,29 @@ it lists `dovecot:plain`), except `proton-all-mail-duplicates`; four also list
 | caldav-discovery-finds-nothing | discovery that finds no calendar server, or a DAV root that answers 404, removes nothing while the settings are unchanged | fake +dav |
 | caldav-write-after-settings-change | an event edited after the settings change, before the first pass: its worker removes the previous server's calendars and refuses the edit (`calendar-server-changed`) | fake +dav ×2 |
 | caldav-settings-not-remembered | an account synced before calendar settings were remembered keeps its calendars | fake +dav |
-| caldav-connect-check (+ -login-refused, -self-signed, -not-found) | `--mode test` checks a calendar server entered in the settings, before SMTP sends its test email: passes, or fails for the calendar (SMTP not tried) with `ErrorAuthentication`, `ErrorCalendarCertificate` or `ErrorCalendarNotFound` | fake +smtp +dav (×2) |
+| caldav-connect-check, carddav-connect-check (+ -login-refused, -self-signed, -not-found; caldav: -not-for-calendars) | `--mode test` checks the entered server for each service set to use it, before SMTP sends its test email: passes, or fails for that service (SMTP not tried) with `ErrorAuthentication`, its own certificate error, or its own not-found error when the other one is there | fake +smtp +dav |
+| dav-connect-check-not-found | neither service is found: one error for the server, also when it answers 403, 501 or a web page, or the address is http:// | fake +smtp +dav ×5 |
+| dav-connect-check-refused-after-not-found | a refused login for one service is reported over the other not being found | fake +smtp +dav |
+| dav-connect-check-stale-mailspring-id | the lookup for the other service's host goes without the Mailspring ID, whose refusal would read as the DAV server's | fake +smtp +dav |
 | caldav-server-login-refused | a mistyped calendar password (401) removes nothing and stops only calendar sync, whose passes and refreshes don't try it again; contacts go on; the right one resumes sync | fake +dav ×2 |
 | caldav-refresh-login-refused | a refresh before the first pass gets the 401: it marks the login refused, so later refreshes and the pass skip calendars; contacts go on | fake +dav ×2 |
 | caldav-discovered-login-refused | the mail host's DAV server refuses the mail login: calendar and contact sync both stop, and nothing is removed | fake +dav |
+| caldav-refresh-during-pass | a refresh and the periodic pass take turns, so neither inserts a calendar the other just did | fake +dav |
+| caldav-server-not-for-calendars, carddav-server-not-for-contacts | the entered server is no longer used for a service: what it held goes, and the mail host is asked with the mail login | fake +dav ×2 |
+| carddav-separate-login | calendars and contacts on a server of their own, with its own login, neither looked for on the mail host | fake +dav ×2 |
+| carddav-contact-write | a contact edited and deleted, also behind a proxy whose path the server's hrefs leave out | fake +dav ×2 |
+| carddav-server-changed | clearing the settings removes the previous server's address book, which would go on syncing with the mail password | fake +dav ×2 |
+| carddav-write-after-settings-change, carddav-delete-after-settings-change | a contact edited or deleted after the settings change, before the first pass: refused (`contacts-server-changed`), and changes to its group fail too | fake +dav ×2 |
+| carddav-server-login-refused | a mistyped password (401) for the contacts' server removes nothing and stops only contact sync; calendars go on; the right one resumes it | fake +dav ×2 |
+| carddav-address-book-saved-without-scheme | an address book saved without https://, as versions through 2.0.2 did, is still the same one after an update | fake +dav |
+| carddav-group-contact-missing | renaming a group whose contact is gone fails instead of crashing | fake +dav |
+| dav-configured-url-no-well-known | a server that names its DAV root nowhere: the entered address serves both services, also without its last slash | fake +dav ×2 |
+| dav-configured-url-of-calendars | the entered address is the calendars' alone (Synology): contacts are found through .well-known | fake +dav |
+| dav-configured-url-not-found | the entered address is a 404, a redirect or a web page, but .well-known names the DAV root | fake +dav ×3 |
+| dav-configured-url-split-hosts | calendars and contacts on two hosts (iCloud, Fastmail): the identity server, asked about the domain alone, names the other | fake +dav |
+| dav-configured-url-other-domain | the login isn't sent to a host the identity server names outside the entered server's domain | fake +dav |
+| dav-configured-url-web-page-for-now | a server that answers everything with a web page is asked again on later passes | fake +dav |
+| dav-same-login-entered | entering the login a blank one stood for removes nothing | fake +dav |
 | idle-update-pending-at-start | an expunge pending when the foreground sends IDLE arrives with `+ idling` and is acted on at once | fake ×2 |
 | status-before-idle-refused (+ -plain) | STATUS before IDLE answered NO on the foreground: counters of the zeroed status not stored, IDLE still reached, new mail via the background pass (c11ac48) | fake ×2 |
 | status-before-idle-connection-dropped | foreground connection closed at the STATUS before IDLE: offline, reconnect, the mail that woke it is fetched (c11ac48) | fake ×2 |

@@ -226,17 +226,18 @@ string Account::containerFolder() {
     return s.count("container_folder") ? s["container_folder"].get<string>() : "";
 }
 
-string Account::caldavURL() {
+EnteredDAVServer Account::enteredDAVServer(DAVService service) {
     json & s = _data["settings"];
-    return s.count("caldav_url") && s["caldav_url"].is_string() ? s["caldav_url"].get<string>() : "";
-}
-
-string Account::caldavUsername() {
-    json & s = _data["settings"];
-    return s.count("caldav_username") && s["caldav_username"].is_string() ? s["caldav_username"].get<string>() : "";
-}
-
-string Account::caldavPassword() {
-    json & s = _data["settings"];
-    return s.count("caldav_password") && s["caldav_password"].is_string() ? s["caldav_password"].get<string>() : "";
+    const char * setToUse = service == DAVService::Calendar ? "dav_calendar" : "dav_contacts";
+    if (s.count(setToUse) && s[setToUse].is_boolean() && !s[setToUse].get<bool>()) {
+        return {};
+    }
+    auto text = [&](const char * key) {
+        return s.count(key) && s[key].is_string() ? s[key].get<string>() : "";
+    };
+    EnteredDAVServer entered { text("dav_url"), "", text("dav_password") };
+    if (entered.password != "") {
+        entered.username = text("dav_username") != "" ? text("dav_username") : IMAPUsername();
+    }
+    return entered;
 }

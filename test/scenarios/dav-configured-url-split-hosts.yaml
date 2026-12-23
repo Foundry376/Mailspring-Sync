@@ -1,0 +1,29 @@
+name: dav-configured-url-split-hosts
+description: >
+  Fastmail and iCloud serve calendars and contacts on two hosts that don't mention each other. The
+  calendars' host is entered, and the identity server, asked about its domain only, names the
+  contacts' host, so both sync.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: split-hosts, dav_url: "caldav.provider.test:{port}"}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  # The first contact and calendar pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}}, timeout: 60}
+expect:
+  contacts_match_server: {}
+  calendars_match_server: {}
+  running: true

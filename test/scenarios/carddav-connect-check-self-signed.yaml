@@ -1,0 +1,18 @@
+name: carddav-connect-check-self-signed
+description: >
+  A server entered for contacts only has a self-signed certificate, as a NAS comes with: "Connect
+  Account" fails with a certificate error for the contacts server.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: radicale, separate_dav: {password: contacts-pass, self_signed: true, calendar: false}}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: ErrorContactsCertificate
+    error_service: carddav
+    # Stopped before SMTP, whose check sends the user a test email on every try.
+    log_absent: ["----------SMTP----------"]
+  running: true

@@ -8,7 +8,7 @@ source: https://github.com/Foundry376/Mailspring/issues/3174
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
 servers:
-  - {fake: dovecot, dav: radicale, calendar_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass}}
+  - {fake: dovecot, dav: radicale, separate_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass, contacts: false}}
 mailboxes:
   INBOX: {messages: 1}
 calendars:
@@ -23,7 +23,7 @@ address_books:
       pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
 steps:
   - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
-  - restart: {settings: {caldav_url: null, caldav_username: null, caldav_password: null}}
+  - restart: {settings: {dav_url: null, dav_username: null, dav_password: null}}
   - wait: {log: "Removed calendar 'Work' and its 1 events; the account's calendar settings changed", timeout: 60}
   # A wait, since `assert` and the final `expect` read a 0 as "no arguments".
   - wait: {expect: {event_count: 0}, timeout: 5}

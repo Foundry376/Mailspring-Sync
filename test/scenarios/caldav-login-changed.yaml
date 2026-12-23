@@ -8,7 +8,7 @@ source: https://github.com/Foundry376/Mailspring-Sync/pull/217
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
 servers:
-  - {fake: dovecot, dav: radicale, calendar_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass}}
+  - {fake: dovecot, dav: radicale, separate_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass, contacts: false}}
 mailboxes:
   INBOX: {messages: 1}
 calendars:
@@ -18,7 +18,7 @@ calendars:
       planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
 steps:
   - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
-  - restart: {settings: {caldav_username: other-user}}
+  - restart: {settings: {dav_username: other-user}}
   - wait: {log: "Removed calendar 'Work' and its 1 events; the account's calendar settings changed", timeout: 60}
   - wait: {expect: {event_count: 0}, timeout: 5}
 expect:

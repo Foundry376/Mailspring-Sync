@@ -49,8 +49,8 @@ class FakeServer(Server):
                  graph_generated_events: int = 0, graph_provider: str = "office365",
                  graph_contact_folders: Optional[list] = None, graph_contacts: Optional[list] = None,
                  graph_contacts_consented: bool = True, graph_contacts_page_size: int = 0,
-                 dav: Optional[str] = None, caldav_url: Optional[str] = None,
-                 calendar_dav: Optional[dict] = None, **kw):
+                 dav: Optional[str] = None, dav_url: Optional[str] = None,
+                 separate_dav: Optional[dict] = None, **kw):
         self.personality_name = personality
         self.imap = FakeImapServer(personality, log_path=log_path, credentials=(self.username, self.password), **kw)
         self.gmail = self.imap.personality.gmail
@@ -103,25 +103,32 @@ class FakeServer(Server):
         if dav and graph:
             raise ValueError("`dav` and `graph` each stand in for the identity server; use one")
         self.dav = FakeDavServer(dav, self.username, self.password, local_tls().server_context) if dav else None
-        # The account's own `caldav_url` setting; {host} is the DAV server.
-        self.caldav_url = caldav_url
-        # `calendar_dav: {personality, username, password}` is a calendar server of its own, apart
+        # The account's own `dav_url` setting; {host} is the DAV server, {port} its port alone.
+        self.dav_url = dav_url
+        # `separate_dav: {personality, username, password}` is a DAV server of its own, apart
         # from the mail host, that accepts only that login: the account gets its address as
-        # `caldav_url` and the login as `caldav_username` and `caldav_password`. A missing username
+        # `dav_url` and the login as `dav_username` and `dav_password`. A missing username
         # is the mail username, which the account then leaves out. It holds the scenario's
-        # `calendars`; `dav` keeps the address books.
-        self.calendar_dav = None
-        self.calendar_login = None
-        if calendar_dav:
+        # `calendars` and `address_books`; `calendar: false` or `contacts: false`, the client's
+        # unticked boxes, leaves those on `dav` and sets `dav_calendar` or `dav_contacts`.
+        self.separate_dav = None
+        self.separate_dav_path = ""
+        self.separate_dav_login = None
+        self.separate_dav_kinds = set()
+        if separate_dav:
             if not dav:
-                raise ValueError("`calendar_dav` needs `dav`, which stands in for the identity server")
-            login = (calendar_dav.get("username"), calendar_dav["password"])
+                raise ValueError("`separate_dav` needs `dav`, which stands in for the identity server")
+            login = (separate_dav.get("username"), separate_dav["password"])
             # `self_signed: true` serves a certificate the engine doesn't trust.
-            context = untrusted_server_context() if calendar_dav.get("self_signed") else local_tls().server_context
-            self.calendar_dav = FakeDavServer(calendar_dav.get("personality", "radicale"), login[0] or self.username,
+            context = untrusted_server_context() if separate_dav.get("self_signed") else local_tls().server_context
+            self.separate_dav = FakeDavServer(separate_dav.get("personality", "radicale"), login[0] or self.username,
                                               login[1], context)
+            # `path: /dav/` is entered after its host.
+            self.separate_dav_path = separate_dav.get("path", "")
             # `entered_password:` is what the account holds instead, a mistyped one.
-            self.calendar_login = (login[0], calendar_dav.get("entered_password", login[1]))
+            self.separate_dav_login = (login[0], separate_dav.get("entered_password", login[1]))
+            self.separate_dav_kinds = {kind for kind, key in (("calendar", "calendar"), ("address_book", "contacts"))
+                                       if separate_dav.get(key, True)}
 
     def start(self):
         self.imap.start()
@@ -132,8 +139,8 @@ class FakeServer(Server):
             self.graph.start()
         if self.dav:
             self.dav.start()
-        if self.calendar_dav:
-            self.calendar_dav.start()
+        if self.separate_dav:
+            self.separate_dav.start()
         return self
 
     def stop(self):
@@ -144,8 +151,8 @@ class FakeServer(Server):
             self.graph.stop()
         if self.dav:
             self.dav.stop()
-        if self.calendar_dav:
-            self.calendar_dav.stop()
+        if self.separate_dav:
+            self.separate_dav.stop()
 
     def account_kwargs(self) -> dict:
         kw = super().account_kwargs()
@@ -163,21 +170,23 @@ class FakeServer(Server):
             }
             if self.graph_shared_mailbox_owner:
                 kw["extra_settings"]["smtp_username"] = self.graph_shared_mailbox_owner
-        if self.caldav_url:
-            kw["extra_settings"] = {"caldav_url": self.caldav_url.format(host=self.dav.host)}
-        if self.calendar_dav:
-            username, password = self.calendar_login
+        if self.dav_url:
+            kw["extra_settings"] = {"dav_url": self.dav_url.format(host=self.dav.host, port=self.dav.port)}
+        if self.separate_dav:
+            username, password = self.separate_dav_login
             kw["extra_settings"] = {
                 **kw.get("extra_settings", {}),
-                "caldav_url": self.calendar_dav.host,
-                "caldav_password": password,
-                **({"caldav_username": username} if username else {}),
+                "dav_url": self.separate_dav.host + self.separate_dav_path,
+                "dav_password": password,
+                **({"dav_username": username} if username else {}),
+                **({} if "calendar" in self.separate_dav_kinds else {"dav_calendar": False}),
+                **({} if "address_book" in self.separate_dav_kinds else {"dav_contacts": False}),
             }
         return kw
 
     def engine_env(self) -> dict:
         if self.dav:
-            return {"IDENTITY_SERVER": self.dav.identity_url, **local_tls().engine_env}
+            return {"IDENTITY_SERVER": self.dav.identity_url, "HARNESS_HTTPS_PORT": str(self.dav.port), **local_tls().engine_env}
         if not self.graph:
             return {}
         return {"MS_GRAPH_URL": self.graph.url, "MS_OAUTH_TOKEN_URL": self.graph.token_url,

@@ -1,0 +1,45 @@
+name: carddav-server-login-refused
+description: >
+  Contacts are on a server of their own and its password is mistyped, so it refuses the login (401).
+  Only contact sync stops: calendars use the mail login on the mail host and go on syncing, nothing is
+  removed, and no later contact pass sends the refused login. With the right password, contacts
+  resume.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+  CALENDAR_SYNC_INTERVAL: 2     # contacts every 10s
+servers:
+  - {fake: dovecot, dav: radicale, separate_dav: {password: contacts-pass, calendar: false}}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
+  - restart: {settings: {dav_password: mistyped}}
+  - wait: {log: "Stopping contact sync - the contacts server refused its login", timeout: 60}
+  - server.dav_put: {collection: work, resource: review.ics, data: {uid: uid-review, summary: Review, start: 20261021T090000Z, end: 20261021T100000Z}}
+  - wait: {expect: {calendars_match_server: {}, event_count: 2}, timeout: 30}
+  # Long enough for a second contact pass.
+  - wait: {seconds: 12}
+  - assert:
+      contacts_match_server: {}
+      log_absent: ["Contact sync failed", "Stopping calendar sync", "Stopping sync - unable to authenticate"]
+      log_count: {"Stopping contact sync": 1}
+      # Discovery runs once per launch, and again on every pass after a refusal that didn't stop it.
+      dav: {server: address_book, requests: {"^GET /.well-known/carddav$": 2}}
+  - server.dav_put: {collection: people, resource: sam.vcf, data: {uid: uid-sam, name: Sam, email: sam@example.net}}
+  - restart: {settings: {dav_password: contacts-pass}}
+  - wait: {expect: {contacts_match_server: {}}, timeout: 60}
+expect:
+  contacts_match_server: {}
+  calendars_match_server: {}
+  running: true

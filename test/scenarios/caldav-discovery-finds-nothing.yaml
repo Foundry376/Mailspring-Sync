@@ -22,7 +22,7 @@ steps:
   - wait: {log: "nothing names a service there, skipping calendar discovery", timeout: 60}
   - wait: {expect: {event_count: 1}, timeout: 5}
   - restart: {before: [{server.dav_personality: {name: dav-moved}}]}
-  - wait: {log: "CalDAV not supported by server", timeout: 60}
+  - wait: {log: "CalDAV: Invalid Response Code: 404, skipping calendar discovery", timeout: 60}
   - wait: {expect: {event_count: 1}, timeout: 5}
 expect:
   calendars: {Work: {}}

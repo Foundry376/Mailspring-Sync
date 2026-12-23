@@ -52,7 +52,7 @@ steps:
   - wait: {expect: {event_count: 4}, timeout: 30}
 expect:
   calendars:
-    Work: {path: /test/work/, color: "#1badf8", read_only: false}
+    Work: {path: /test/work/, color: "#1badf8", read_only: false, owner: mine}
     Holidays: {path: /test/holidays/, read_only: true}
   events:
     "uid-planning|": {href: /test/work/planning.ics}

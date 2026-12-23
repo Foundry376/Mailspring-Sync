@@ -1,0 +1,17 @@
+name: dav-connect-check-stale-mailspring-id
+description: >
+  The user's Mailspring ID is no longer valid, and the identity server refuses requests that carry it.
+  The lookup for the contacts' host goes without it, so "Connect Account" finds both services.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+identity: {id: harness, emailAddress: test@example.test, firstName: Test, lastName: User, createdAt: "2026-01-01T00:00:00.000Z", token: no-longer-valid}
+servers:
+  - {fake: dovecot, smtp: true, dav: split-hosts-lookup-refused, dav_url: "caldav.provider.test:{port}"}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: null
+    log: ["Calendar home: https://", "Address book home: https://"]
+  running: true

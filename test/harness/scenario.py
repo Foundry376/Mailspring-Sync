@@ -259,7 +259,8 @@ class ScenarioRun:
         if self.sc.get("account"):
             kw.update(self.sc["account"])
         account = account_json(**kw)
-        self.ms = MailsyncProcess(account, self.work, binary=self._initial_binary(), verbose=True, env=self._engine_env())
+        self.ms = MailsyncProcess(account, self.work, binary=self._initial_binary(), identity=self.sc.get("identity"),
+                                  verbose=True, env=self._engine_env())
         self.ms.note = self._note
 
     def _engine_env(self) -> dict:
@@ -280,8 +281,8 @@ class ScenarioRun:
         if self.work.exists():
             if getattr(self.server, "dav", None):
                 (self.work / "dav.log").write_text(self.server.dav.transcript())
-            if getattr(self.server, "calendar_dav", None):
-                (self.work / "calendar-dav.log").write_text(self.server.calendar_dav.transcript())
+            if getattr(self.server, "separate_dav", None):
+                (self.work / "separate-dav.log").write_text(self.server.separate_dav.transcript())
             (self.work / "report.txt").write_text("\n".join(self.report) + "\n")
         if not self.keep and not self.failures and not self.xfails and self.work.exists():
             shutil.rmtree(self.work, ignore_errors=True)
@@ -334,9 +335,9 @@ class ScenarioRun:
         """Checked after every scenario with a DAV server, like the invariants: the engine never
         makes a DAV request in cleartext, where its Authorization header would be readable, and
         names itself in every one (a missing User-Agent gets IPs banned by some hosts), and never sends
-        the mail password to a calendar server that has a login of its own."""
+        the mail password to a separate DAV server that has a login of its own."""
         problems = []
-        for dav in filter(None, [getattr(self.server, "dav", None), getattr(self.server, "calendar_dav", None)]):
+        for dav in filter(None, [getattr(self.server, "dav", None), getattr(self.server, "separate_dav", None)]):
             cleartext = [r for r in dav.requests if r.scheme == "http"]
             if cleartext:
                 problems.append(f"{len(cleartext)} cleartext DAV requests, {sum(r.authorized for r in cleartext)} with the "
@@ -348,9 +349,9 @@ class ScenarioRun:
             if self.failures and dav.tls_failures:
                 problems.append(f"TLS handshakes failed ({dav.tls_failures[0]}): the engine does not trust the test CA. "
                                 "macOS ignores harness/tls's preload for a binary signed with the hardened runtime.")
-        calendar_dav = getattr(self.server, "calendar_dav", None)
-        if calendar_dav and self.server.password in calendar_dav.passwords_sent():
-            problems.append("the mail password was sent to the calendar server, which has a login of its own")
+        separate_dav = getattr(self.server, "separate_dav", None)
+        if separate_dav and self.server.password in separate_dav.passwords_sent():
+            problems.append("the mail password was sent to the separate DAV server, which has a login of its own")
         return problems
 
     def run_step(self, step, allow_client: bool = True):
@@ -463,7 +464,8 @@ class ScenarioRun:
         # Without `binary:` the restart lands on the build under test, whatever the scenario
         # started on. Relative paths resolve against test/, like the top-level `binary:`.
         binary = self._binary_path(arg["binary"]) if arg.get("binary") else self.binary
-        self.ms = MailsyncProcess(account, self.work, binary=binary, verbose=True, env=self._engine_env())
+        self.ms = MailsyncProcess(account, self.work, binary=binary, identity=self.sc.get("identity"), verbose=True,
+                                  env=self._engine_env())
         self.ms.note = self._note
         self.ms.start()
         self._note(f"mailsync {self.ms.binary.resolve().name} restarted; migrate said: {self.ms.migrate_output}")
@@ -646,10 +648,10 @@ class ScenarioRun:
             raise ScenarioFailure(f"unknown server op {op!r}")
 
     def _dav(self, kind: str = ""):
-        """The DAV server holding `kind` ("calendar" or "address_book"): calendars are on
-        `calendar_dav` when the server entry has one."""
-        if kind == "calendar" and getattr(self.server, "calendar_dav", None):
-            return self.server.calendar_dav
+        """The DAV server holding `kind` ("calendar" or "address_book"): `separate_dav`, when the
+        server entry has one that holds it."""
+        if kind in getattr(self.server, "separate_dav_kinds", ()):
+            return self.server.separate_dav
         dav = getattr(self.server, "dav", None)
         if dav is None:
             raise ScenarioFailure("this scenario needs a DAV server: add `dav: radicale` to the server entry")
@@ -664,9 +666,9 @@ class ScenarioRun:
             self._dav(arg.get("kind", "")).set_password(arg["password"])
             return
         store = self._dav().store
-        calendar_dav = getattr(self.server, "calendar_dav", None)
-        if calendar_dav and arg.get("collection") in calendar_dav.store.collections:
-            store = calendar_dav.store
+        separate_dav = getattr(self.server, "separate_dav", None)
+        if separate_dav and arg.get("collection") in separate_dav.store.collections:
+            store = separate_dav.store
         with store.lock:
             if op == "put":   # {collection, resource, data: text, or the arguments of event_ics / vcard}
                 collection = store.collections[arg["collection"]]
@@ -707,11 +709,26 @@ class ScenarioRun:
         return self._edited_event(by_key[key], replacements, f"event {key}'s")
 
     def _edited_event(self, event: dict, replacements: list, whose: str) -> dict:
-        for old, new in replacements:
-            if event["ics"].count(old) != 1:
-                raise ScenarioFailure(f"{old!r} is in {whose} ICS {event['ics'].count(old)} times, not once")
-            event["ics"] = event["ics"].replace(old, new)
+        event["ics"] = self._replaced_once(event["ics"], replacements, f"{whose} ICS")
         return event
+
+    @staticmethod
+    def _replaced_once(text: str, replacements: list, whose: str) -> str:
+        for old, new in replacements:
+            if text.count(old) != 1:
+                raise ScenarioFailure(f"{old!r} is in {whose} {text.count(old)} times, not once")
+            text = text.replace(old, new)
+        return text
+
+    def _card_json(self, contact_id: str, replacements: list) -> dict:
+        """The address-book Contact row `contact_id`, its vCard with each [from, to] replaced once."""
+        with self.ms.db() as c:
+            row = c.execute("SELECT data FROM Contact WHERE source = 'carddav' AND id = ?", (contact_id,)).fetchone()
+        if row is None:
+            raise ScenarioFailure(f"no address-book contact {contact_id!r}")
+        contact = json.loads(row[0])
+        contact["info"]["vcf"] = self._replaced_once(contact["info"]["vcf"], replacements, f"contact {contact_id}'s vCard")
+        return contact
 
     def _graph_contact_json(self, graph_id: str, info_set: dict) -> dict:
         """The Contact row Graph id `graph_id` is stored in, as the client sends it: `info_set`
@@ -776,6 +793,10 @@ class ScenarioRun:
                 task["contact"] = self._graph_contact_json(task.pop("contact_of"), task.pop("info_set", {}))
             if "contacts_of" in task:   # DestroyContactTask's rows
                 task["contacts"] = [self._graph_contact_json(graph_id, {}) for graph_id in task.pop("contacts_of")]
+            if "card_of" in task:   # that address-book contact's row as the client sends it, its vCard edited
+                task["contact"] = self._card_json(task.pop("card_of"), task.pop("vcf_replace", []))
+            if "cards_of" in task:   # DestroyContactTask's rows
+                task["contacts"] = [self._card_json(contact_id, []) for contact_id in task.pop("cards_of")]
             if isinstance(task.get("contact"), dict) and "id" not in task["contact"]:   # a new contact
                 task["contact"] = {"__cls": "Contact", "aid": self.ms.account["id"], "v": 0, **task["contact"]}
             if "events_of" in task:   # DestroyEventTask's rows

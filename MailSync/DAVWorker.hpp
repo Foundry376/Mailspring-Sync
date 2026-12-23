@@ -32,8 +32,14 @@ using namespace std;
 
 typedef string ETAG;
 
-// The service a request belongs to. It decides the login: see getAuthorizationHeader().
-enum class DAVService { Contacts, Calendar };
+// What discovery found for a service.
+struct HomeSet {
+    string url;                           // "" when there is none, for the reason in `missing`
+    string missing;
+    string pathPrefix;                    // what the server's hrefs lack compared with the URLs it answers at
+    string principalPath;                 // the account's own principal
+    shared_ptr<DavXML> principalAnswer;   // names more than the home set, such as directory gateways
+};
 
 class DAVWorker {
     MailStore * store;
@@ -58,8 +64,15 @@ class DAVWorker {
     // What the server's hrefs lack compared with the URLs it answers at. See unreportedPathPrefix.
     string calPathPrefix = "";
 
+    HomeSet homeSetOnEnteredServer(DAVService service, const string & url);
+    HomeSet homeSetOnHost(DAVService service, const string & host, bool nothingAtEnteredAddress);
+    HomeSet homeSetFromRoot(DAVService service, const string & root, bool rootIsGuess);
+    void discoverCalendarHome();
     bool validateCachedAddressBook();
     void removeContactsInBook(shared_ptr<ContactBook> ab);
+    bool removeCalendarsHeld();
+    bool removeAddressBookHeld();
+    shared_ptr<ContactBook> addressBookForWrite();
 
     // Rate limiting state (shared for CalDAV and CardDAV)
     // Implements RFC 6585 (429) and RFC 7231 (Retry-After) compliance
@@ -77,9 +90,9 @@ public:
     DAVWorker(shared_ptr<Account> account);
     
     shared_ptr<ContactBook> resolveAddressBook();
-    string resolveCalendarHomeURL();
-    // Removes the calendars held when the account's calendar settings have changed; see the .cpp.
-    bool forgetCalendarsOfAnotherServer();
+    HomeSet resolveHomeSet(DAVService service);
+    // Removes the calendars or contacts held when the account's settings for them have changed; see the .cpp.
+    bool forgetDataOfAnotherServer(DAVService service);
 
     // The URL to request for an absolute path the calendar server gave in an href.
     string calendarURLForPath(const string & baseURL, const string & path);
@@ -109,7 +122,7 @@ public:
     void writeAndResyncEvent(shared_ptr<Event> event, const string & icsData, const string & baseEtag, const set<string> & ownAddresses);
     void deleteEvent(shared_ptr<Event> event);
 
-    // Which login a request uses: calendars can have their own, contacts use the mail login.
+    // Which login a request uses: the entered one, for the services set to use it, or the mail login.
     const string getAuthorizationHeader(DAVService service);
 
     shared_ptr<DavXML> performXMLRequest(DAVService service, string path, string method, string payload = "", string depth = "1");
