@@ -107,10 +107,13 @@ class FakeDavServer:
     def resource_path(self, collection: Collection, name: str) -> str:
         return self.collection_path(collection) + quote(name)
 
+    def _origin(self, template: str) -> str:
+        return template.format(host=self.host, name=self.host.partition(":")[0])
+
     def _dav_root(self, path: str) -> tuple:
         """The DAV root `path` is under: (its context, its principal, the home sets that names)."""
         p = self.personality
-        origin = p.home_origin.format(host=self.host)
+        origin = self._origin(p.home_origin)
         calendars = element("c:calendar-home-set", element("d:href", text=origin + self._path(p.calendar_home)))
         address_books = element("card:addressbook-home-set", element("d:href", text=origin + self._path(p.address_book_home)))
         if p.address_book_context is None:
@@ -190,7 +193,7 @@ class FakeDavServer:
 
     def _principal_properties(self, path: str) -> list:
         context, principal, home_sets = self._dav_root(path)
-        origin = self.personality.principal_origin.format(host=self.host)
+        origin = self._origin(self.personality.principal_origin)
         properties = [element("d:current-user-principal", element("d:href", text=origin + principal))]
         if path == context and path != principal:
             return properties + [element("d:resourcetype", element("d:collection"))]

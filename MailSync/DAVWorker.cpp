@@ -369,7 +369,16 @@ static string withScheme(const string & url) {
 // goes to one, since a server's own hrefs can say http://.
 static string httpsURL(const string & url) {
     size_t schemeEnd = url.find("://");
-    return "https://" + (schemeEnd == string::npos ? url : url.substr(schemeEnd + 3));
+    if (schemeEnd == string::npos) {
+        return "https://" + url;
+    }
+    string address = url.substr(schemeEnd + 3);
+    size_t hostEnd = min(address.find('/'), address.size());
+    // Port 80 is http's own, and https doesn't answer there.
+    if (lowercased(url.substr(0, schemeEnd)) == "http" && hostEnd > 3 && address.compare(hostEnd - 3, 3, ":80") == 0) {
+        address.erase(hostEnd - 3, 3);
+    }
+    return "https://" + address;
 }
 
 // The server the user entered as an https URL, a bare host given the scheme; "" for any other

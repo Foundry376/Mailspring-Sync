@@ -9,12 +9,23 @@
  The libcurl calls are declared here so that building this needs no libcurl headers.
 */
 #define _GNU_SOURCE   // RTLD_NEXT
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define CURLOPT_CAINFO 10065
 #define CURLOPT_CONNECT_TO 10243
-static struct curl_slist { char * data; struct curl_slist * next; } to_the_fakes = {"::127.0.0.1:", NULL};
+static struct curl_slist { char * data; struct curl_slist * next; } any_host = {"::127.0.0.1:", NULL};
+
+// Port 443, which a URL without one means, is the fake's own port when HARNESS_HTTPS_PORT names it.
+static struct curl_slist * to_the_fakes(void) {
+    static char https_port[40];
+    static struct curl_slist https_host = {https_port, &any_host};
+    const char * port = getenv("HARNESS_HTTPS_PORT");
+    if (port == NULL) return &any_host;
+    snprintf(https_port, sizeof(https_port), ":443:127.0.0.1:%s", port);
+    return &https_host;
+}
 typedef int (*setopt_fn)(void *, int, ...);
 typedef int (*perform_fn)(void *);
 
@@ -30,7 +41,7 @@ extern int curl_easy_perform(void *);
 
 static int perform_trusting_test_ca(void * handle) {
     curl_easy_setopt(handle, CURLOPT_CAINFO, getenv("HARNESS_CA_PEM"));
-    curl_easy_setopt(handle, CURLOPT_CONNECT_TO, &to_the_fakes);
+    curl_easy_setopt(handle, CURLOPT_CONNECT_TO, to_the_fakes());
     return curl_easy_perform(handle);
 }
 INTERPOSE(perform_trusting_test_ca, curl_easy_perform);
@@ -66,7 +77,7 @@ int curl_easy_perform(void * handle) {
     setopt_fn setopt = (setopt_fn)dlsym(RTLD_NEXT, "curl_easy_setopt");
     perform_fn perform = (perform_fn)dlsym(RTLD_NEXT, "curl_easy_perform");
     setopt(handle, CURLOPT_CAINFO, getenv("HARNESS_CA_PEM"));
-    setopt(handle, CURLOPT_CONNECT_TO, &to_the_fakes);
+    setopt(handle, CURLOPT_CONNECT_TO, to_the_fakes());
     return perform(handle);
 }
 #endif

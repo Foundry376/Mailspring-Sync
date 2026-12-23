@@ -186,7 +186,7 @@ class FakeServer(Server):
 
     def engine_env(self) -> dict:
         if self.dav:
-            return {"IDENTITY_SERVER": self.dav.identity_url, **local_tls().engine_env}
+            return {"IDENTITY_SERVER": self.dav.identity_url, "HARNESS_HTTPS_PORT": str(self.dav.port), **local_tls().engine_env}
         if not self.graph:
             return {}
         return {"MS_GRAPH_URL": self.graph.url, "MS_OAUTH_TOKEN_URL": self.graph.token_url,
