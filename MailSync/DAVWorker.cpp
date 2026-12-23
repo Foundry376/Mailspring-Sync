@@ -228,7 +228,7 @@ static vector<ParsedCalResource> resourcesIn(shared_ptr<DavXML> doc, shared_ptr<
 
  `listed` holds the rows as they stood before the server listed its changes. A UID whose rows differ
  from those is left alone: a task stored them since, from its own write, and the listing's copy can
- predate that write (a multiget of a few events on iCloud can take 30 seconds).
+ predate that write.
 
  Returns false when it left a UID alone.
 */
@@ -2156,6 +2156,7 @@ bool DAVWorker::runForCalendarWithSyncToken(string calendarId, string url, share
 
     string syncToken = calendar->syncToken();
     bool isInitialSync = syncToken.empty();
+    const string calendarPath = normalizeHref(calendar->path());
 
     // Accumulated data across pagination requests
     vector<string> neededHrefs;
@@ -2263,6 +2264,8 @@ bool DAVWorker::runForCalendarWithSyncToken(string calendarId, string url, share
             } else if (status.find("404") != string::npos) {
                 // Item was deleted on server (RFC 6578 section 3.5)
                 deletedHrefs.push_back(href);
+            } else if (normalizeHref(href) == calendarPath) {
+                // iCloud lists the calendar itself, with an etag, and holds the answer to any multiget naming it for 30 seconds.
             } else {
                 auto etag = syncDoc->nodeContentAtXPath(".//D:getetag/text()", node);
                 auto icsData = syncDoc->nodeContentAtXPath(".//caldav:calendar-data/text()", node);
