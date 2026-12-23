@@ -976,6 +976,10 @@ HomeSet DAVWorker::homeSetOnEnteredServer(DAVService service, const string & url
         try {
             found = homeSetFromRoot(service, url, false);
         } catch (SyncException & e) {
+            if (answeredWithRedirect(e) && url.back() != '/') {
+                // As a server answers for a folder's address without its last slash.
+                return homeSetOnEnteredServer(service, url + "/");
+            }
             if (answeredWithoutDAV(e)) {
                 withoutDAV = std::current_exception();
             } else if (!answeredWithRedirect(e)) {

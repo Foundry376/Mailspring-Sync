@@ -1,12 +1,14 @@
 name: dav-configured-url-no-well-known
 description: >
   A server that names its DAV root nowhere, such as Baikal below /dav.php/: the address entered is
-  the only way there, for contacts as for calendars, so .well-known isn't asked for either.
+  the only way there, for contacts as for calendars, so .well-known isn't asked for either. That
+  holds without the address's last slash, which such a server answers with a redirect.
 source: https://sabre.io/baikal/troubleshooting
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
 servers:
   - {fake: dovecot, dav: baikal, dav_url: "https://{host}/dav.php/"}
+  - {fake: dovecot, dav: dav-folder, dav_url: "https://{host}/dav"}
 mailboxes:
   INBOX: {messages: 1}
 calendars:

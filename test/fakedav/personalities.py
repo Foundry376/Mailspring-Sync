@@ -23,6 +23,7 @@ class Personality:
     split_hosts: bool = False                  # each root on a host of its own, caldav.* and carddav.*
     lookup_refused: bool = False               # the identity server refuses a Mailspring ID, as one no longer valid
     web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
+    redirects_to_slash: bool = False           # the DAV root's address without its last slash is a redirect to it
     root_status: Optional[int] = None          # "/" is a website's, answering this whatever the login
     web_page: Optional[str] = None             # below this path every request gets a 200 with a web page
     sync_collection: bool = True               # RFC 6578
@@ -52,6 +53,9 @@ PERSONALITIES = {p.name: p for p in [
     # NEEDS-RECORDING: the paths below dav.php are sabre/dav's, not a captured session.
     replace(RADICALE, name="baikal", well_known=None, context="/dav.php/", principal="/dav.php/principals/{user}/",
             calendar_home="/dav.php/calendars/{user}/", address_book_home="/dav.php/addressbooks/{user}/"),
+    # The same, below a folder of the web server's, which redirects its address without the last slash.
+    replace(RADICALE, name="dav-folder", well_known=None, context="/dav/", principal="/dav/{user}/",
+            calendar_home="/dav/{user}/", address_book_home="/dav/{user}/", redirects_to_slash=True),
     # Calendars and contacts are two packages, at /caldav/<user> and /carddav/<user>/.
     # https://www.davx5.com/tested-with/synology
     # NEEDS-RECORDING: the .well-known redirects and that neither names the other's home are assumed.

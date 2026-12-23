@@ -154,6 +154,8 @@ class FakeDavServer:
                 return Response(301, headers={"Location": target})
             if path == "/" and self.personality.web_ui:
                 return Response(302, headers={"Location": self.personality.web_ui})
+            if self.personality.redirects_to_slash and path + "/" == self.personality.context:
+                return Response(301, headers={"Location": self.personality.context})
             if path == "/" and self.personality.root_status:
                 return Response(self.personality.root_status)
             if self.personality.web_page and path.startswith(self.personality.web_page):
