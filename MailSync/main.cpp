@@ -500,32 +500,34 @@ static json _rejectedCertificate(string service, string host, unsigned int port,
     return certificate;
 }
 
-// Whether the calendar server entered in the account's settings answers with a calendar home.
+// Whether the server entered in the account's settings answers with a calendar or address book home.
 // Returns "" when it does, or the error code for the client: the certificate is not trusted,
-// the login is refused, nothing names a calendar there, or the server can't be reached.
-// Only a server the user entered is checked: a calendar problem never stops mail sync, so a
-// discovered one isn't the user's to fix here.
-static string _testCalendarServer(shared_ptr<Account> account) {
+// the login is refused, nothing names the service there, or the server can't be reached.
+// Only a server the user entered is checked: a calendar or contacts problem never stops mail sync,
+// so a discovered one isn't the user's to fix here.
+static string _testDAVServer(DAVService service, shared_ptr<Account> account) {
+    const bool calendars = service == DAVService::Calendar;
+    const string notFound = calendars ? "ErrorCalendarNotFound" : "ErrorContactsNotFound";
     try {
         DAVWorker worker(account);
-        string home = worker.resolveHomeSetURL(DAVService::Calendar);
+        string home = worker.resolveHomeSetURL(service);
         if (home == "") {
-            alogger.log("No calendar home was found at " + account->DAVURL() + ".\n");
-            return "ErrorCalendarNotFound";
+            alogger.log(string("No ") + (calendars ? "calendar" : "address book") + " home was found at " + account->DAVURL() + ".\n");
+            return notFound;
         }
-        alogger.log("Calendar home: " + home + "\n");
+        alogger.log((calendars ? "Calendar home: " : "Address book home: ") + home + "\n");
         return "";
     } catch (SyncException & ex) {
         alogger.log(ex.key + ": " + ex.debuginfo + "\n");
         if (ex.key == curl_easy_strerror(CURLE_PEER_FAILED_VERIFICATION)) {
-            return "ErrorCalendarCertificate";
+            return calendars ? "ErrorCalendarCertificate" : "ErrorContactsCertificate";
         }
         if (ex.key.find("Code: 401") != string::npos || ex.key.find("Code: 403") != string::npos) {
             return "ErrorAuthentication";
         }
         if (ex.key.find("Code: 404") != string::npos || ex.key.find("Code: 405") != string::npos ||
             ex.key.find("Code: 406") != string::npos) {
-            return "ErrorCalendarNotFound";
+            return notFound;
         }
         return "ErrorConnection";
     }
@@ -550,7 +552,7 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
     json certificates = json::array();
     string containerFolderPath = account->containerFolder();
     string mainPrefix = "";
-    string calendarError = "";
+    string davError = "";
     
     
     // imap
@@ -610,13 +612,21 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
         goto done;
     }
 
-    // calendar, before SMTP: checking SMTP sends the user a test email, so a calendar problem
-    // must stop the test before it does, or every retry sends one more.
+    // calendar and contacts, before SMTP: checking SMTP sends the user a test email, so a problem
+    // with either must stop the test before it does, or every retry sends one more.
     if (account->DAVCalendar() && account->DAVURL() != "") {
         alogger.log("\n\n----------CALDAV----------\n");
         errorService = "caldav";
-        calendarError = _testCalendarServer(account);
-        if (calendarError != "") {
+        davError = _testDAVServer(DAVService::Calendar, account);
+        if (davError != "") {
+            goto done;
+        }
+    }
+    if (account->DAVContacts() && account->DAVURL() != "") {
+        alogger.log("\n\n----------CARDDAV----------\n");
+        errorService = "carddav";
+        davError = _testDAVServer(DAVService::Contacts, account);
+        if (davError != "") {
             goto done;
         }
     }
@@ -699,12 +709,12 @@ done:
         {"log", alogger.accumulated},
         {"account", nullptr}
     };
-    if (err == ErrorNone && calendarError == "") {
+    if (err == ErrorNone && davError == "") {
         resp["account"] = account->toJSON();
         cout << resp.dump();
         return 0;
-    } else if (calendarError != "") {
-        resp["error"] = calendarError;
+    } else if (davError != "") {
+        resp["error"] = davError;
         cout << resp.dump();
         return 1;
     } else {

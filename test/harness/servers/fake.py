@@ -50,7 +50,7 @@ class FakeServer(Server):
                  graph_contact_folders: Optional[list] = None, graph_contacts: Optional[list] = None,
                  graph_contacts_consented: bool = True, graph_contacts_page_size: int = 0,
                  dav: Optional[str] = None, dav_url: Optional[str] = None,
-                 separate_dav: Optional[dict] = None, dav_calendar: Optional[bool] = None, **kw):
+                 separate_dav: Optional[dict] = None, **kw):
         self.personality_name = personality
         self.imap = FakeImapServer(personality, log_path=log_path, credentials=(self.username, self.password), **kw)
         self.gmail = self.imap.personality.gmail
@@ -105,8 +105,6 @@ class FakeServer(Server):
         self.dav = FakeDavServer(dav, self.username, self.password, local_tls().server_context) if dav else None
         # The account's own `dav_url` setting; {host} is the DAV server, {port} its port alone.
         self.dav_url = dav_url
-        # The account's `dav_calendar`: false is the client's unticked Calendar box.
-        self.dav_calendar = dav_calendar
         # `separate_dav: {personality, username, password}` is a DAV server of its own, apart
         # from the mail host, that accepts only that login: the account gets its address as
         # `dav_url` and the login as `dav_username` and `dav_password`. A missing username
@@ -184,8 +182,6 @@ class FakeServer(Server):
                 **({} if "calendar" in self.separate_dav_kinds else {"dav_calendar": False}),
                 **({} if "address_book" in self.separate_dav_kinds else {"dav_contacts": False}),
             }
-        if self.dav_calendar is not None:
-            kw["extra_settings"] = {**kw.get("extra_settings", {}), "dav_calendar": self.dav_calendar}
         return kw
 
     def engine_env(self) -> dict:

@@ -281,8 +281,6 @@ An event or card may also be its whole iCalendar or vCard text.
 uses instead of asking the identity server; `{host}` is the fake's host and port. Any other host
 name reaches the fake too, with `{port}`, if its certificate has the name
 (`certificates/make_local_ca.sh`), as `split-hosts` needs.
-`dav_calendar: false` sets the account's `dav_calendar`, so calendars keep discovery and the mail
-login.
 
 `separate_dav: {personality, username, password}` on the entry adds a DAV server of its own,
 apart from the mail host, that accepts only that login. It holds the `calendars` and

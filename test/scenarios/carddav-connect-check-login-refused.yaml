@@ -1,0 +1,18 @@
+name: carddav-connect-check-login-refused
+description: >
+  A server entered for contacts only refuses a mistyped password: "Connect Account" fails with an
+  authentication error for the contacts server.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: radicale, separate_dav: {password: contacts-pass, entered_password: mistyped, calendar: false}}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: ErrorAuthentication
+    error_service: carddav
+    # Stopped before SMTP, whose check sends the user a test email on every try.
+    log_absent: ["----------SMTP----------"]
+  running: true

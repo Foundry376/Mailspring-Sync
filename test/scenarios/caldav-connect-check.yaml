@@ -13,4 +13,6 @@ expect:
   test_auth:
     error: null
     log: ["----------CALDAV----------", "Calendar home: https://"]
+    # The server isn't used for contacts.
+    log_absent: ["----------CARDDAV----------"]
   running: true
