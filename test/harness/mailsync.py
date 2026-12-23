@@ -320,6 +320,11 @@ class MailsyncProcess:
         self.proc.stdin.write(json.dumps(packet) + "\n")
         self.proc.stdin.flush()
 
+    def close_stdin(self):
+        """Close the engine's stdin without signalling it, as when the client exits or crashes
+        and leaves mailsync orphaned."""
+        self.proc.stdin.close()
+
     def wake(self):
         """Ends the background worker's 120s sleep and re-marks folders busy, exactly as the
         client does when the user clicks Sync Mail.
@@ -462,6 +467,8 @@ class MailsyncProcess:
                     if d.t >= since and (model_class is None or d.model_class == model_class)]
 
     def log(self, thread: Optional[str] = None, engine_only: bool = False, since: float = 0.0) -> list:
+        if self.proc is not None and not self.running:
+            self._drain_log()   # the engine's last lines, written as it exited, before the tailer reads them
         with self._lock:
             return [l for l in self.state.log
                     if l.t >= since and (thread is None or l.thread == thread)

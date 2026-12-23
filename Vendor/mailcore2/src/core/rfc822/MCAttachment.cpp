@@ -525,6 +525,26 @@ static char * get_content_type_str(struct mailmime_content * content)
     return result;
 }
 
+/*
+ A filename from a MIME parameter. libetpan has already converted an RFC 2231 value to UTF-8, and
+ some senders put raw UTF-8 in a plain one. Charset detection misreads short UTF-8 names
+ (one starting with an umlaut as windows-1252), so it is only for bytes that aren't valid UTF-8, and for
+ ISO-2022-JP, whose escape sequences are.
+*/
+static String * filenameFromMIMEParameter(const char * value)
+{
+    bool isEncodedWord = strstr(value, "=?") != NULL;
+    bool isISO2022 = strchr(value, '\x1b') != NULL;
+    if (!isEncodedWord && !isISO2022) {
+        // The conversion stops at the first invalid sequence, so only valid UTF-8 round-trips.
+        String * utf8 = String::stringWithUTF8Characters(value);
+        if (strcmp(utf8->UTF8Characters(), value) == 0) {
+            return utf8;
+        }
+    }
+    return String::stringByDecodingMIMEHeaderValue(value);
+}
+
 Attachment * Attachment::attachmentWithSingleMIME(struct mailmime * mime)
 {
     struct mailmime_data * data;
@@ -571,10 +591,10 @@ Attachment * Attachment::attachmentWithSingleMIME(struct mailmime * mime)
     ct_parameters = single_fields.fld_content->ct_parameters;
     
     if (filename != NULL) {
-        result->setFilename(String::stringByDecodingMIMEHeaderValue(filename));
+        result->setFilename(filenameFromMIMEParameter(filename));
     }
     else if (name != NULL) {
-        result->setFilename(String::stringByDecodingMIMEHeaderValue(name));
+        result->setFilename(filenameFromMIMEParameter(name));
     }
     if (content_id != NULL) {
         result->setContentID(String::stringWithUTF8Characters(content_id));

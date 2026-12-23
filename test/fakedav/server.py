@@ -47,6 +47,7 @@ class Response:
     status: int
     body: str = ""
     headers: dict = field(default_factory=dict)
+    delay: float = 0   # seconds the reply waits, outside the store lock, so other requests are answered meanwhile
 
 
 @dataclass
@@ -58,6 +59,8 @@ class RecordedRequest:
     report: str          # the REPORT's root element, or ""
     authorized: bool
     status: int
+    user_agent: str      # "" when the request had none
+    authorization: str = ""   # the header as sent, so a check can tell whose password it carried
 
     def __str__(self) -> str:
         return " ".join(filter(None, [self.method, self.report, self.path]))
@@ -84,9 +87,13 @@ class FakeDavServer:
         self.store = DavStore()
         self.requests: list = []
         self.tls_failures: list = []    # why each failed handshake did, e.g. the engine not trusting the CA
-        self._authorization = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+        self.set_password(password)
         self._tls_context = tls_context
         self._servers: list = []
+
+    def set_password(self, password: str):
+        """From now on only this password is accepted, as after it is changed on the server."""
+        self._authorization = "Basic " + base64.b64encode(f"{self.username}:{password}".encode()).decode()
 
     # -- paths
 
@@ -128,6 +135,10 @@ class FakeDavServer:
                 return Response(301, headers={"Location": self.personality.well_known.format(host=self.host)})
             if path == "/" and self.personality.web_ui:
                 return Response(302, headers={"Location": self.personality.web_ui})
+            if self.personality.mount:
+                if not path.startswith(self.personality.mount + "/"):
+                    return Response(405)
+                path = path[len(self.personality.mount):]
             if headers.get("authorization") != self._authorization:
                 return Response(401, headers={"WWW-Authenticate": 'Basic realm="fakedav"'})
             handler = getattr(self, f"_{method.lower()}", None)
@@ -217,15 +228,29 @@ class FakeDavServer:
             if not self.personality.sync_collection:
                 return _error(403, "d:supported-report")
             token = (query.findtext(tag("d:sync-token")) or "").strip()
-            names = collection.changed_since(token)
+            if self.personality.sync_collection_page:
+                page = collection.page_since(token, self.personality.sync_collection_page)
+                names, next_token, truncated = page if page else (None, "", False)
+            else:
+                names, next_token, truncated = collection.changed_since(token), collection.sync_token, False
             if names is None:
                 return _error(403, "d:valid-sync-token")
             names = [n for n in names if n]
-            multistatus.append(element("d:sync-token", text=collection.sync_token))
+            multistatus.append(element("d:sync-token", text=next_token))
+            if truncated:
+                # RFC 6578 section 3.6: a response for the Request-URI with a 507 status
+                multistatus.append(element("d:response", element("d:href", text=self.collection_path(collection)),
+                                           element("d:status", text="HTTP/1.1 507 Insufficient Storage")))
+            if self._lists_itself(collection):
+                multistatus.append(self._properties(self.collection_path(collection).rstrip("/"),
+                                                    [element("d:getetag", text=f"book{len(collection.changes)}")],
+                                                    requested))
         elif query.tag in (tag("c:calendar-multiget"), tag("card:addressbook-multiget")):
             names = []
             for href in query.findall(tag("d:href")):
                 found, name = self._find(urlparse(href.text).path)
+                if found is collection and not name and self._lists_itself(collection):
+                    return Response(400, "Bad Request")
                 if found is collection and name:
                     names.append(name)
                 else:
@@ -237,7 +262,12 @@ class FakeDavServer:
         else:
             return _error(403, "d:supported-report")
         multistatus.extend(self._resource(collection, name, requested) for name in names)
-        return _xml(multistatus)
+        response = _xml(multistatus)
+        response.delay = collection.report_delay
+        return response
+
+    def _lists_itself(self, collection: Collection) -> bool:
+        return self.personality.address_book_lists_itself and collection.kind == "address_book"
 
     def _refusal(self, collection: Collection, name: str, headers: dict) -> Optional[Response]:
         existing = collection.resources.get(name)
@@ -305,6 +335,14 @@ class FakeDavServer:
     def host(self) -> str:
         return f"127.0.0.1:{self.port}"
 
+    def passwords_sent(self) -> set:
+        """Every password the requests' Basic Authorization headers carried."""
+        out = set()
+        for r in self.requests:
+            if r.authorization.startswith("Basic "):
+                out.add(base64.b64decode(r.authorization[len("Basic "):]).decode().partition(":")[2])
+        return out
+
     def transcript(self) -> str:
         """Every request, for the run's artifacts."""
         lines = [f"{time.strftime('%H:%M:%S', time.localtime(r.at))} {r.scheme} {r} -> {r.status}"
@@ -361,7 +399,9 @@ class _DavHandler(_Handler):
         response = dav.respond(self.command, path, headers, body) if scheme == "https" else dav.respond_in_cleartext(path)
         report = re.search(r"<(?:\w+:)?([\w-]+)[\s>]", body.partition("?>")[2] or body) if self.command == "REPORT" else None
         dav.requests.append(RecordedRequest(time.time(), scheme, self.command, path, report.group(1) if report else "",
-                                            "authorization" in headers, response.status))
+                                            "authorization" in headers, response.status, headers.get("user-agent", ""),
+                                            headers.get("authorization", "")))
+        time.sleep(response.delay)
         self._reply(response)
 
     do_GET = do_PROPFIND = do_REPORT = do_PUT = do_DELETE = do_POST = _serve

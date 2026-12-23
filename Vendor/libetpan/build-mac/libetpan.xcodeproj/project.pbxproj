@@ -137,6 +137,7 @@
 		C682E26515B315EF00BE9DA7 /* mailmime_content.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA71105335BC0059C3BA /* mailmime_content.c */; };
 		C682E26615B315EF00BE9DA7 /* mailmime_decode.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA73105335BC0059C3BA /* mailmime_decode.c */; };
 		C682E26715B315EF00BE9DA7 /* mailmime_disposition.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA75105335BC0059C3BA /* mailmime_disposition.c */; };
+		C6223100000000000000B001 /* mailmime_rfc2231.c in Sources */ = {isa = PBXBuildFile; fileRef = C6223100000000000000F001 /* mailmime_rfc2231.c */; };
 		C682E26815B315EF00BE9DA7 /* mailmime_types.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA77105335BC0059C3BA /* mailmime_types.c */; };
 		C682E26915B315EF00BE9DA7 /* mailmime_types_helper.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA79105335BC0059C3BA /* mailmime_types_helper.c */; };
 		C682E26A15B315EF00BE9DA7 /* mailmime_write_file.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA7C105335BC0059C3BA /* mailmime_write_file.c */; };
@@ -297,6 +298,7 @@
 		C69AB2371054704000F32FBD /* mailmime_content.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA71105335BC0059C3BA /* mailmime_content.c */; };
 		C69AB2391054704000F32FBD /* mailmime_decode.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA73105335BC0059C3BA /* mailmime_decode.c */; };
 		C69AB23B1054704000F32FBD /* mailmime_disposition.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA75105335BC0059C3BA /* mailmime_disposition.c */; };
+		C6223100000000000000B002 /* mailmime_rfc2231.c in Sources */ = {isa = PBXBuildFile; fileRef = C6223100000000000000F001 /* mailmime_rfc2231.c */; };
 		C69AB23D1054704000F32FBD /* mailmime_types.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA77105335BC0059C3BA /* mailmime_types.c */; };
 		C69AB23F1054704000F32FBD /* mailmime_types_helper.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA79105335BC0059C3BA /* mailmime_types_helper.c */; };
 		C69AB2421054704000F32FBD /* mailmime_write_file.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA7C105335BC0059C3BA /* mailmime_write_file.c */; };
@@ -525,6 +527,7 @@
 		C6F9ECF0105335BD0059C3BA /* mailmime_content.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA71105335BC0059C3BA /* mailmime_content.c */; };
 		C6F9ECF2105335BD0059C3BA /* mailmime_decode.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA73105335BC0059C3BA /* mailmime_decode.c */; };
 		C6F9ECF4105335BD0059C3BA /* mailmime_disposition.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA75105335BC0059C3BA /* mailmime_disposition.c */; };
+		C6223100000000000000B003 /* mailmime_rfc2231.c in Sources */ = {isa = PBXBuildFile; fileRef = C6223100000000000000F001 /* mailmime_rfc2231.c */; };
 		C6F9ECF6105335BD0059C3BA /* mailmime_types.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA77105335BC0059C3BA /* mailmime_types.c */; };
 		C6F9ECF8105335BD0059C3BA /* mailmime_types_helper.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA79105335BC0059C3BA /* mailmime_types_helper.c */; };
 		C6F9ECFB105335BD0059C3BA /* mailmime_write_file.c in Sources */ = {isa = PBXBuildFile; fileRef = C6F9EA7C105335BC0059C3BA /* mailmime_write_file.c */; };
@@ -932,7 +935,9 @@
 		C6F9EA73105335BC0059C3BA /* mailmime_decode.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = mailmime_decode.c; sourceTree = "<group>"; };
 		C6F9EA74105335BC0059C3BA /* mailmime_decode.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = mailmime_decode.h; sourceTree = "<group>"; };
 		C6F9EA75105335BC0059C3BA /* mailmime_disposition.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = mailmime_disposition.c; sourceTree = "<group>"; };
+		C6223100000000000000F001 /* mailmime_rfc2231.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = mailmime_rfc2231.c; sourceTree = "<group>"; };
 		C6F9EA76105335BC0059C3BA /* mailmime_disposition.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = mailmime_disposition.h; sourceTree = "<group>"; };
+		C6223100000000000000F002 /* mailmime_rfc2231.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = mailmime_rfc2231.h; sourceTree = "<group>"; };
 		C6F9EA77105335BC0059C3BA /* mailmime_types.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = mailmime_types.c; sourceTree = "<group>"; };
 		C6F9EA78105335BC0059C3BA /* mailmime_types.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = mailmime_types.h; sourceTree = "<group>"; };
 		C6F9EA79105335BC0059C3BA /* mailmime_types_helper.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = mailmime_types_helper.c; sourceTree = "<group>"; };
@@ -1619,7 +1624,9 @@
 				C6F9EA73105335BC0059C3BA /* mailmime_decode.c */,
 				C6F9EA74105335BC0059C3BA /* mailmime_decode.h */,
 				C6F9EA75105335BC0059C3BA /* mailmime_disposition.c */,
+				C6223100000000000000F001 /* mailmime_rfc2231.c */,
 				C6F9EA76105335BC0059C3BA /* mailmime_disposition.h */,
+				C6223100000000000000F002 /* mailmime_rfc2231.h */,
 				C6F9EA77105335BC0059C3BA /* mailmime_types.c */,
 				C6F9EA78105335BC0059C3BA /* mailmime_types.h */,
 				C6F9EA79105335BC0059C3BA /* mailmime_types_helper.c */,
@@ -2033,6 +2040,7 @@
 				C6F9ECF0105335BD0059C3BA /* mailmime_content.c in Sources */,
 				C6F9ECF2105335BD0059C3BA /* mailmime_decode.c in Sources */,
 				C6F9ECF4105335BD0059C3BA /* mailmime_disposition.c in Sources */,
+				C6223100000000000000B003 /* mailmime_rfc2231.c in Sources */,
 				C6F9ECF6105335BD0059C3BA /* mailmime_types.c in Sources */,
 				C6F9ECF8105335BD0059C3BA /* mailmime_types_helper.c in Sources */,
 				C6F9ECFB105335BD0059C3BA /* mailmime_write_file.c in Sources */,
@@ -2160,6 +2168,7 @@
 				C682E26515B315EF00BE9DA7 /* mailmime_content.c in Sources */,
 				C682E26615B315EF00BE9DA7 /* mailmime_decode.c in Sources */,
 				C682E26715B315EF00BE9DA7 /* mailmime_disposition.c in Sources */,
+				C6223100000000000000B001 /* mailmime_rfc2231.c in Sources */,
 				C682E26815B315EF00BE9DA7 /* mailmime_types.c in Sources */,
 				C682E26915B315EF00BE9DA7 /* mailmime_types_helper.c in Sources */,
 				C682E26A15B315EF00BE9DA7 /* mailmime_write_file.c in Sources */,
@@ -2344,6 +2353,7 @@
 				C69AB2371054704000F32FBD /* mailmime_content.c in Sources */,
 				C69AB2391054704000F32FBD /* mailmime_decode.c in Sources */,
 				C69AB23B1054704000F32FBD /* mailmime_disposition.c in Sources */,
+				C6223100000000000000B002 /* mailmime_rfc2231.c in Sources */,
 				C69AB23D1054704000F32FBD /* mailmime_types.c in Sources */,
 				C69AB23F1054704000F32FBD /* mailmime_types_helper.c in Sources */,
 				C69AB2421054704000F32FBD /* mailmime_write_file.c in Sources */,

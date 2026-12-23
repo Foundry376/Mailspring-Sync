@@ -38,10 +38,14 @@ class Collection:
     resources: dict = field(default_factory=dict)   # resource name -> Resource
     changes: list = field(default_factory=list)     # the name each revision changed
     oldest_token: int = 0                           # tokens before this revision have expired
+    report_delay: float = 0                         # seconds every REPORT on it answers late
 
     @property
     def sync_token(self) -> str:
-        return f"http://fakedav.test/sync/{self.slug}/{len(self.changes)}"
+        return self.token_at(len(self.changes))
+
+    def token_at(self, revision: int) -> str:
+        return f"http://fakedav.test/sync/{self.slug}/{revision}"
 
     def put(self, name: str, data: str):
         if name not in self.resources or self.resources[name].data != data:
@@ -62,6 +66,23 @@ class Collection:
         if not self.oldest_token <= int(revision) <= len(self.changes):
             return None
         return sorted(set(self.changes[int(revision):]))
+
+    def page_since(self, token: str, size: int) -> Optional[tuple]:
+        """changed_since cut after `size` names, as a server that truncates its result does: (names,
+        the token for the rest, whether any is left). None if `token` isn't valid."""
+        if token and self.changed_since(token) is None:
+            return None
+        names, end = [], int(token.rpartition("/")[2]) if token else 0
+        while end < len(self.changes):
+            name = self.changes[end]
+            if name and name not in names:
+                if len(names) == size:
+                    break
+                names.append(name)
+            end += 1
+        if not token:
+            names = [n for n in names if n in self.resources]
+        return sorted(names), self.token_at(end), end < len(self.changes)
 
     def expire_tokens(self):
         """Makes every token handed out so far invalid, as a server that prunes its history does."""

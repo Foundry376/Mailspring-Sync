@@ -387,6 +387,29 @@ void runContactsWorkers() {
     }
 }
 
+// Set when a calendar server the user entered refuses its login: no calendar pass or refresh sends
+// that login again this session.
+static atomic<bool> calendarLoginRefused { false };
+
+static bool isAuthenticationFailure(const SyncException & ex) {
+    return ex.key.find("Code: 403") != string::npos ||
+           ex.key.find("Code: 401") != string::npos ||
+           ex.debuginfo.find("invalid_grant") != string::npos;
+}
+
+// Calendar passes and refreshes both call this when runCalendars() throws. True, with
+// calendarLoginRefused set, when the failure is a calendar server the user entered refusing its
+// login; the caller then stops there. Anything else is the caller's to handle.
+static bool noteCalendarLoginRefused(const SyncException & ex, shared_ptr<Account> account) {
+    if (!isAuthenticationFailure(ex) || (account->caldavURL() == "" && account->caldavPassword() == "")) {
+        return false;
+    }
+    if (!calendarLoginRefused.exchange(true)) {
+        spdlog::get("logger")->info("Stopping calendar sync - the calendar server refused its login.");
+    }
+    return true;
+}
+
 void runCalContactsSyncWorker() {
     // wait a few seconds before launching calendar / contact sync. This gives
     // mailsync a minute to kick off and avoids database locking caused by many
@@ -400,8 +423,10 @@ void runCalContactsSyncWorker() {
 
     // An unchanged calendar costs one PROPFIND (runCalendars() compares ctags first); every Gmail
     // contact pass spends People API quota. Servers without ctag re-list every calendar per pass.
-    const auto calendarInterval = std::chrono::minutes(15);
-    const auto contactInterval = std::chrono::minutes(75);
+    // CALENDAR_SYNC_INTERVAL (seconds) lets the test harness see later passes.
+    const long intervalOverride = atol(MailUtils::getEnvUTF8("CALENDAR_SYNC_INTERVAL").c_str());
+    const auto calendarInterval = std::chrono::seconds(intervalOverride > 0 ? intervalOverride : 15 * 60);
+    const auto contactInterval = calendarInterval * 5;
 
     // Due by elapsed time, since a pass can end in one of the long sleeps below. A failed
     // contact pass counts as run, so a failing server is retried on the contact cadence.
@@ -420,8 +445,17 @@ void runCalContactsSyncWorker() {
             }
             if (microsoftCalendarWorker) {
                 microsoftCalendarWorker->run();
-            } else {
-                davWorker->runCalendars();
+            } else if (!calendarLoginRefused) {
+                try {
+                    davWorker->runCalendars();
+                } catch (SyncException & ex) {
+                    // Contacts use neither a calendar server nor a password the user entered, so they keep
+                    // syncing when that server refuses the login.
+                    if (!noteCalendarLoginRefused(ex, davWorker->account)) {
+                        throw;
+                    }
+                    exceptions::logCurrentExceptionWithStackTrace();
+                }
             }
         } catch (SyncException & ex) {
             exceptions::logCurrentExceptionWithStackTrace();
@@ -437,9 +471,7 @@ void runCalContactsSyncWorker() {
                 spdlog::get("logger")->info("Suspending sync for 4 hours - Google app API request quota hit.");
                 std::this_thread::sleep_for(std::chrono::hours(4));
 
-            } else if (ex.key.find("Code: 403") != string::npos ||
-                       ex.key.find("Code: 401") != string::npos ||
-                       ex.debuginfo.find("invalid_grant") != string::npos) {
+            } else if (isAuthenticationFailure(ex)) {
                 spdlog::get("logger")->info("Stopping sync - unable to authenticate.");
                 return;
 
@@ -472,6 +504,37 @@ static json _rejectedCertificate(string service, string host, unsigned int port,
     return certificate;
 }
 
+// Whether the calendar server entered in the account's settings answers with a calendar home.
+// Returns "" when it does, or the error code for the client: the certificate is not trusted,
+// the login is refused, nothing names a calendar there, or the server can't be reached.
+// Only a server the user entered is checked: a calendar problem never stops mail sync, so a
+// discovered one isn't the user's to fix here.
+static string _testCalendarServer(shared_ptr<Account> account) {
+    try {
+        DAVWorker worker(account);
+        string home = worker.resolveCalendarHomeURL();
+        if (home == "") {
+            alogger.log("No calendar home was found at " + account->caldavURL() + ".\n");
+            return "ErrorCalendarNotFound";
+        }
+        alogger.log("Calendar home: " + home + "\n");
+        return "";
+    } catch (SyncException & ex) {
+        alogger.log(ex.key + ": " + ex.debuginfo + "\n");
+        if (ex.key == curl_easy_strerror(CURLE_PEER_FAILED_VERIFICATION)) {
+            return "ErrorCalendarCertificate";
+        }
+        if (ex.key.find("Code: 401") != string::npos || ex.key.find("Code: 403") != string::npos) {
+            return "ErrorAuthentication";
+        }
+        if (ex.key.find("Code: 404") != string::npos || ex.key.find("Code: 405") != string::npos ||
+            ex.key.find("Code: 406") != string::npos) {
+            return "ErrorCalendarNotFound";
+        }
+        return "ErrorConnection";
+    }
+}
+
 int runTestAuth(shared_ptr<Account> account, string & errorService) {
     AutoreleasePool pool;
 
@@ -491,6 +554,7 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
     json certificates = json::array();
     string containerFolderPath = account->containerFolder();
     string mainPrefix = "";
+    string calendarError = "";
     
     
     // imap
@@ -548,6 +612,17 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
     if (err != ErrorNone) {
         alogger.log("\n\nRequired folder not found. Ensure your account has an `Inbox` folder, or if this is a Gmail account, verify that `All Mail` is enabled for IMAP in your Gmail settings.\n");
         goto done;
+    }
+
+    // calendar, before SMTP: checking SMTP sends the user a test email, so a calendar problem
+    // must stop the test before it does, or every retry sends one more.
+    if (account->caldavURL() != "") {
+        alogger.log("\n\n----------CALDAV----------\n");
+        errorService = "caldav";
+        calendarError = _testCalendarServer(account);
+        if (calendarError != "") {
+            goto done;
+        }
     }
 
     if (account->sendsViaGraph()) {
@@ -620,7 +695,7 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
         }
         goto done;
     }
-    
+
 done:
     json resp = {
         {"error", nullptr},
@@ -628,10 +703,14 @@ done:
         {"log", alogger.accumulated},
         {"account", nullptr}
     };
-    if (err == ErrorNone) {
+    if (err == ErrorNone && calendarError == "") {
         resp["account"] = account->toJSON();
         cout << resp.dump();
         return 0;
+    } else if (calendarError != "") {
+        resp["error"] = calendarError;
+        cout << resp.dump();
+        return 1;
     } else {
         resp["error"] = ErrorCodeToTypeMap.count(err) ? ErrorCodeToTypeMap[err] : "Unknown";
         if (tlsAdvice != "") {
@@ -1032,9 +1111,11 @@ void runListenOnMainThread(shared_ptr<Account> account) {
                 lostCINAt = time(0);
             }
             if (time(0) - lostCINAt > 30) {
-                // note: don't run termination / stack trace handlers,
-                // just exit.
-                std::exit(141);
+                // _Exit, as SIGTERM from the client would: exit() runs static destructors while the
+                // worker threads still wait on them, and glibc's pthread_cond_destroy then blocks (#212).
+                spdlog::get("logger")->info("stdin closed for 30s, so the client is gone: exiting");
+                spdlog::get("logger")->flush();
+                std::_Exit(141);
             }
 			std::this_thread::sleep_for(std::chrono::microseconds(1000));
         }
@@ -1114,9 +1195,16 @@ void runListenOnMainThread(shared_ptr<Account> account) {
                                 // rather than riding every manual calendar refresh.
                                 if (account->syncsCalendarsViaGraph()) {
                                     MicrosoftCalendarWorker(account).run();
+                                } else if (calendarLoginRefused) {
+                                    spdlog::get("logger")->info("Skipping a calendar refresh - the calendar server refused its login.");
                                 } else {
                                     DAVWorker(account).runCalendars();
                                 }
+                            } catch (SyncException & ex) {
+                                // A refresh can be the first to reach an entered server with a wrong
+                                // password; once refused, no later refresh or pass sends it again.
+                                exceptions::logCurrentExceptionWithStackTrace();
+                                noteCalendarLoginRefused(ex, account);
                             } catch (...) {
                                 // A refresh failing must not take the process down; the periodic
                                 // worker retries on its own schedule.

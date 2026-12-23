@@ -115,6 +115,7 @@ Each mailsync process handles a single email account. Mailspring runs one proces
 - **Background thread** (`SyncWorker`): Iterates folders, performs incremental sync using CONDSTORE/QRESYNC, and runs the end-of-pass orphan sweep
 - **Foreground thread** (`SyncWorker`): IDLEs on primary folder, handles body fetches and task execution
 - **CalContacts thread** (`DAVWorker`, `GoogleContactsWorker`, `MicrosoftContactsWorker`, `MicrosoftCalendarWorker`): Contact sync via CardDAV, the Google People API, or Microsoft Graph; calendar sync via CalDAV, or Microsoft Graph for Office 365 / Outlook accounts
+- **Calendar thread**: started by the `sync-calendar` command, runs calendar passes until every request is served. Its passes and the CalContacts thread's take turns, through a pass mutex in each calendar worker
 - **Metadata threads** (`MetadataWorker`, `MetadataExpirationWorker`): Syncs plugin metadata to/from id.getmailspring.com
 
 ### Key Components

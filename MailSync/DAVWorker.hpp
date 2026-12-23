@@ -32,6 +32,9 @@ using namespace std;
 
 typedef string ETAG;
 
+// The service a request belongs to. It decides the login: see getAuthorizationHeader().
+enum class DAVService { Contacts, Calendar };
+
 class DAVWorker {
     MailStore * store;
     shared_ptr<spdlog::logger> logger;
@@ -52,6 +55,8 @@ class DAVWorker {
     // runCalendars() can compare it against each calendar's DAV:owner. Empty when the
     // server named no principal, which leaves ownership unknown rather than wrong.
     string cachedCalPrincipalPath = "";
+    // What the server's hrefs lack compared with the URLs it answers at. See unreportedPathPrefix.
+    string calPathPrefix = "";
 
     bool validateCachedAddressBook();
     void removeContactsInBook(shared_ptr<ContactBook> ab);
@@ -73,6 +78,11 @@ public:
     
     shared_ptr<ContactBook> resolveAddressBook();
     string resolveCalendarHomeURL();
+    // Removes the calendars held when the account's calendar settings have changed; see the .cpp.
+    bool forgetCalendarsOfAnotherServer();
+
+    // The URL to request for an absolute path the calendar server gave in an href.
+    string calendarURLForPath(const string & baseURL, const string & path);
 
     // Returns the full https:// URL for a calendar collection path.
     // For Gmail, prepends calHost. For all other accounts, resolves
@@ -99,9 +109,10 @@ public:
     void writeAndResyncEvent(shared_ptr<Event> event, const string & icsData, const string & baseEtag, const set<string> & ownAddresses);
     void deleteEvent(shared_ptr<Event> event);
 
-    const string getAuthorizationHeader();
+    // Which login a request uses: calendars can have their own, contacts use the mail login.
+    const string getAuthorizationHeader(DAVService service);
 
-    shared_ptr<DavXML> performXMLRequest(string path, string method, string payload = "", string depth = "1");
+    shared_ptr<DavXML> performXMLRequest(DAVService service, string path, string method, string payload = "", string depth = "1");
     string performVCardRequest(string _url, string method, string vcard = "", ETAG existingEtag = "");
     string performICSRequest(string url, string method, string icsData, ETAG existingEtag = "");
     

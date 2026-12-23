@@ -1,0 +1,33 @@
+name: caldav-server-changed
+description: >
+  The calendar settings are cleared after the calendars synced from a server of their own. The
+  restarted engine discovers the mail host's server, which holds no calendars, so the calendars
+  and events of the previous server are removed instead of staying unsynced for good. Contacts,
+  on the mail host throughout, stay.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale, calendar_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass}}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}, event_count: 1}, timeout: 60}
+  - restart: {settings: {caldav_url: null, caldav_username: null, caldav_password: null}}
+  - wait: {log: "Removed calendar 'Work' and its 1 events; the account's calendar settings changed", timeout: 60}
+  # A wait, since `assert` and the final `expect` read a 0 as "no arguments".
+  - wait: {expect: {event_count: 0}, timeout: 5}
+expect:
+  calendars: {}
+  contacts_match_server: {}
+  running: true

@@ -18,7 +18,12 @@ class Personality:
     address_book_home: str = "/{user}/"
     web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
     sync_collection: bool = True               # RFC 6578
+    mount: str = ""                            # a proxy serves the DAV root here; hrefs leave it out
     refuse_tls: bool = False                   # every TLS connection is closed unanswered
+    # An address book's sync-collection lists the address book too, and a multiget naming it is a 400.
+    address_book_lists_itself: bool = False
+    # At most this many results per sync-collection, the cut marked by a 507 for the collection itself.
+    sync_collection_page: Optional[int] = None
 
 
 RADICALE = Personality("radicale")
@@ -38,8 +43,24 @@ PERSONALITIES = {p.name: p for p in [
     replace(RADICALE, name="well-known-to-http", well_known="http://{host}/"),
     # GMX and Robur have no sync-collection (see DAVWorker::runForCalendarWithSyncToken).
     replace(RADICALE, name="without-sync-collection", sync_collection=False),
+    # Open-Xchange behind a proxy that maps /servlet/dav/ to its root, which its hrefs don't mention,
+    # and serves the web UI elsewhere (domainFactory, December 2026).
+    # NEEDS-RECORDING: the mount, the hrefs and the 405s are measured; the rest is the baseline.
+    replace(RADICALE, name="proxy-mount", well_known=None, web_ui="/appsuite/", mount="/servlet/dav",
+            principal="/principals/users/{user}", calendar_home="/caldav/", address_book_home="/carddav/"),
+    # .well-known names a DAV root that answers 404, as after a server moves its DAV service.
+    replace(RADICALE, name="dav-moved", well_known="https://{host}/moved/"),
     # Someone on the network path drops TLS, leaving cleartext as the only answer.
     replace(RADICALE, name="tls-refused", refuse_tls=True),
+    # iCloud, on a first contact sync: its address book comes first in the listing, its href without
+    # the trailing slash, with an etag. iCloud calendars don't list themselves.
+    # https://community.getmailspring.com/t/icloud-contacts-never-sync-in-2-0-2-400-bad-request-after-sync-collection/14742
+    replace(RADICALE, name="address-book-lists-itself", address_book_lists_itself=True),
+    # A server that caps a sync-collection result unasked, marking the cut as RFC 6578 section 3.6 has
+    # it. Stalwart caps a first sync at its maximum result count:
+    # https://support.stalw.art/t/initial-caldav-carddav-sync-collection-is-truncated-at-the-max-results-limit-but-the-returned-sync-token-says-the-sync-is-complete-so-the-remaining-entries-are-never-synced/1823
+    # NEEDS-RECORDING: the 507 response is the RFC's, not a captured session.
+    replace(RADICALE, name="sync-collection-in-pages", sync_collection_page=2),
 ]}
 
 

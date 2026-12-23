@@ -1,0 +1,30 @@
+name: caldav-discovery-finds-nothing
+description: >
+  The server an account discovered answers as if it had no calendars: one launch .well-known is a
+  404 and its root redirects to a web page, as during maintenance, and the next .well-known names a
+  DAV root that answers 404. The account's calendar settings haven't changed, so its calendars and
+  events stay.
+source: https://github.com/Foundry376/Mailspring-Sync/pull/217
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+steps:
+  - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
+  - restart: {before: [{server.dav_personality: {name: proxy-mount}}]}
+  - wait: {log: "nothing names a service there, skipping calendar discovery", timeout: 60}
+  - wait: {expect: {event_count: 1}, timeout: 5}
+  - restart: {before: [{server.dav_personality: {name: dav-moved}}]}
+  - wait: {log: "CalDAV not supported by server", timeout: 60}
+  - wait: {expect: {event_count: 1}, timeout: 5}
+expect:
+  calendars: {Work: {}}
+  log_absent: ["Removed calendar"]
+  running: true

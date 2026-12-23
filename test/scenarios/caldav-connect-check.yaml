@@ -1,0 +1,16 @@
+name: caldav-connect-check
+description: >
+  "Connect Account" (`--mode test`) also checks a calendar server entered in the account's
+  settings: with its own login it answers with a calendar home, and the check passes.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: radicale, calendar_dav: {personality: nextcloud, username: calendar-user, password: calendar-pass}}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: null
+    log: ["----------CALDAV----------", "Calendar home: https://"]
+  running: true
