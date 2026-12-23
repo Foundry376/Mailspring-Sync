@@ -229,7 +229,7 @@ string Account::containerFolder() {
 EnteredDAVServer Account::enteredDAVServer(DAVService service) {
     json & s = _data["settings"];
     const char * setToUse = service == DAVService::Calendar ? "dav_calendar" : "dav_contacts";
-    if (s.count(setToUse) && !s[setToUse].get<bool>()) {
+    if (s.count(setToUse) && s[setToUse].is_boolean() && !s[setToUse].get<bool>()) {
         return {};
     }
     auto text = [&](const char * key) {
