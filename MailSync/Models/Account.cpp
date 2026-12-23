@@ -226,27 +226,18 @@ string Account::containerFolder() {
     return s.count("container_folder") ? s["container_folder"].get<string>() : "";
 }
 
-string Account::DAVURL() {
+EnteredDAVServer Account::enteredDAVServer(DAVService service) {
     json & s = _data["settings"];
-    return s.count("dav_url") && s["dav_url"].is_string() ? s["dav_url"].get<string>() : "";
-}
-
-string Account::DAVUsername() {
-    json & s = _data["settings"];
-    return s.count("dav_username") && s["dav_username"].is_string() ? s["dav_username"].get<string>() : "";
-}
-
-string Account::DAVPassword() {
-    json & s = _data["settings"];
-    return s.count("dav_password") && s["dav_password"].is_string() ? s["dav_password"].get<string>() : "";
-}
-
-bool Account::DAVCalendar() {
-    json & s = _data["settings"];
-    return s.count("dav_calendar") ? s["dav_calendar"].get<bool>() : true;
-}
-
-bool Account::DAVContacts() {
-    json & s = _data["settings"];
-    return s.count("dav_contacts") ? s["dav_contacts"].get<bool>() : true;
+    const char * setToUse = service == DAVService::Calendar ? "dav_calendar" : "dav_contacts";
+    if (s.count(setToUse) && !s[setToUse].get<bool>()) {
+        return {};
+    }
+    auto text = [&](const char * key) {
+        return s.count(key) && s[key].is_string() ? s[key].get<string>() : "";
+    };
+    EnteredDAVServer entered { text("dav_url"), "", text("dav_password") };
+    if (entered.password != "") {
+        entered.username = text("dav_username") != "" ? text("dav_username") : IMAPUsername();
+    }
+    return entered;
 }

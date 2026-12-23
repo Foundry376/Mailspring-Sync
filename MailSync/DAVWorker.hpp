@@ -32,8 +32,14 @@ using namespace std;
 
 typedef string ETAG;
 
-// The service a request belongs to. It decides the login: see getAuthorizationHeader().
-enum class DAVService { Contacts, Calendar };
+// What discovery found for a service.
+struct HomeSet {
+    string url;                           // "" when there is none, for the reason in `missing`
+    string missing;
+    string pathPrefix;                    // what the server's hrefs lack compared with the URLs it answers at
+    string principalPath;                 // the account's own principal
+    shared_ptr<DavXML> principalAnswer;   // names more than the home set, such as directory gateways
+};
 
 class DAVWorker {
     MailStore * store;
@@ -47,8 +53,6 @@ class DAVWorker {
     bool contactsDiscoveryComplete = false;
     shared_ptr<ContactBook> cachedAddressBook = nullptr;
     int contactsValidationFailures = 0;
-    // What the address book server's hrefs lack compared with the URLs it answers at.
-    string cardPathPrefix = "";
 
     // In-memory discovery cache for CalDAV
     bool calendarsDiscoveryComplete = false;
@@ -60,9 +64,10 @@ class DAVWorker {
     // What the server's hrefs lack compared with the URLs it answers at. See unreportedPathPrefix.
     string calPathPrefix = "";
 
-    string homeSetURLOnEnteredServer(DAVService service, const string & url, string & missing, shared_ptr<DavXML> * principalAnswer);
-    string homeSetURLOnHost(DAVService service, const string & host, bool nothingAtEnteredAddress, string & missing, shared_ptr<DavXML> * principalAnswer);
-    string homeSetURLFromRoot(DAVService service, const string & root, bool rootIsGuess, string & missing, shared_ptr<DavXML> * principalAnswer);
+    HomeSet homeSetOnEnteredServer(DAVService service, const string & url);
+    HomeSet homeSetOnHost(DAVService service, const string & host, bool nothingAtEnteredAddress);
+    HomeSet homeSetFromRoot(DAVService service, const string & root, bool rootIsGuess);
+    void discoverCalendarHome();
     bool validateCachedAddressBook();
     void removeContactsInBook(shared_ptr<ContactBook> ab);
     bool removeCalendarsHeld();
@@ -85,7 +90,7 @@ public:
     DAVWorker(shared_ptr<Account> account);
     
     shared_ptr<ContactBook> resolveAddressBook();
-    string resolveHomeSetURL(DAVService service, shared_ptr<DavXML> * principalAnswer = nullptr);
+    HomeSet resolveHomeSet(DAVService service);
     // Removes the calendars or contacts held when the account's settings for them have changed; see the .cpp.
     bool forgetDataOfAnotherServer(DAVService service);
 

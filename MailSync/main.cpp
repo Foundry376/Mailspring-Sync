@@ -366,9 +366,8 @@ static bool isAuthenticationFailure(const SyncException & ex) {
 // else is the caller's to handle.
 static bool noteLoginRefused(DAVService service, const SyncException & ex, shared_ptr<Account> account) {
     const bool calendars = service == DAVService::Calendar;
-    const bool usesEnteredLogin = (calendars ? account->DAVCalendar() : account->DAVContacts()) &&
-                                  (account->DAVURL() != "" || account->DAVPassword() != "");
-    if (!isAuthenticationFailure(ex) || !usesEnteredLogin) {
+    const EnteredDAVServer entered = account->enteredDAVServer(service);
+    if (!isAuthenticationFailure(ex) || (entered.url == "" && entered.password == "")) {
         return false;
     }
     if (!(calendars ? calendarLoginRefused : contactsLoginRefused).exchange(true)) {
@@ -511,12 +510,12 @@ static string _testDAVService(DAVService service, shared_ptr<Account> account) {
     const bool calendars = service == DAVService::Calendar;
     try {
         DAVWorker worker(account);
-        string home = worker.resolveHomeSetURL(service);
-        if (home == "") {
-            alogger.log(string("No ") + (calendars ? "calendar" : "address book") + " home was found at " + account->DAVURL() + ".\n");
+        const HomeSet home = worker.resolveHomeSet(service);
+        if (home.url == "") {
+            alogger.log(string("No ") + (calendars ? "calendar" : "address book") + " home was found at " + account->enteredDAVServer(service).url + ": " + home.missing + ".\n");
             return _notFoundError(service);
         }
-        alogger.log((calendars ? "Calendar home: " : "Address book home: ") + home + "\n");
+        alogger.log((calendars ? "Calendar home: " : "Address book home: ") + home.url + "\n");
         return "";
     } catch (SyncException & ex) {
         alogger.log(ex.key + ": " + ex.debuginfo + "\n");
@@ -526,10 +525,8 @@ static string _testDAVService(DAVService service, shared_ptr<Account> account) {
         if (ex.key.find("Code: 401") != string::npos || ex.key.find("Code: 403") != string::npos) {
             return "ErrorAuthentication";
         }
-        // The last two: a web page, or a server that doesn't know the request (Zoho's calendar host).
-        if (ex.key.find("Code: 404") != string::npos || ex.key.find("Code: 405") != string::npos ||
-            ex.key.find("Code: 406") != string::npos || ex.key == "Unable to parse CalDav XML" ||
-            ex.key.find("Code: 501") != string::npos) {
+        // A web page, or a server that doesn't know the request (Zoho's calendar host).
+        if (ex.key == "Unable to parse CalDav XML" || ex.key.find("Code: 501") != string::npos) {
             return _notFoundError(service);
         }
         return "ErrorConnection";
@@ -546,7 +543,7 @@ static string _testDAVServer(shared_ptr<Account> account, string & errorService)
     string missingService = "";
     for (DAVService service : {DAVService::Calendar, DAVService::Contacts}) {
         const bool calendars = service == DAVService::Calendar;
-        if (account->DAVURL() == "" || !(calendars ? account->DAVCalendar() : account->DAVContacts())) {
+        if (account->enteredDAVServer(service).url == "") {
             continue;
         }
         alogger.log(calendars ? "\n\n----------CALDAV----------\n" : "\n\n----------CARDDAV----------\n");
