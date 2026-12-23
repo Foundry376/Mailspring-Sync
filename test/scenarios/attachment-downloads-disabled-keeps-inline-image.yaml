@@ -1,0 +1,34 @@
+name: attachment-downloads-disabled-keeps-inline-image
+description: >
+  With automatic attachment downloads off, an inline image the HTML body shows by cid: is still
+  fetched with the body, because rendering needs it. An ordinary attachment on the same message is
+  not.
+source: manual attachment downloads (inline image vs ordinary attachment)
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120
+      inline_image: [logo@harness.test, logo.png, "\x89PNG-harness-logo-bytes"]
+      attachment: [report.txt, "Quarterly numbers, straight from the server.\n"]
+      extra_headers: {List-Unsubscribe: "<mailto:unsubscribe@example.test>", Importance: high}
+attachment_downloads: manual
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+expect:
+  log_present: ["UID FETCH 1 BODY\\.PEEK\\[1\\.2\\]"]
+  log_absent: ["UID FETCH 1 BODY\\.PEEK\\[2\\]", "UID FETCH 1 BODY\\.PEEK\\[\\]"]
+  attachment_files:
+    messages: {mailbox: INBOX, uids: [1]}
+    messageFields: {hListUnsub: "<mailto:unsubscribe@example.test>", hImportance: high}
+    bodyContains: "cid:logo@harness.test"
+    files:
+      logo.png: {contentId: logo@harness.test, onDisk: true}
+      report.txt: {size: 45, onDisk: false}
+  running: true

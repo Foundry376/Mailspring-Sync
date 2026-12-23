@@ -37,6 +37,8 @@ namespace mailcore {
 
     private: // impl
         virtual ErrorCode appendDecodedData(Data * decodedData);
+        ErrorCode openFile();
+        virtual ErrorCode closeFile();
 
     private:
         String * mFilename;

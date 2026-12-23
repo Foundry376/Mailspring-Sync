@@ -99,6 +99,8 @@ def _part_bytes(part) -> bytes:
     """The part's body as it sits on the wire (still transfer-encoded)."""
     payload = part.get_payload(decode=False)
     if isinstance(payload, list):
+        if part.get_content_type() == "message/rfc822":
+            return payload[0].as_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         return b""
     if isinstance(payload, bytes):
         return payload
@@ -106,13 +108,14 @@ def _part_bytes(part) -> bytes:
 
 
 def bodystructure(msg, extended: bool = True) -> bytes:
-    if msg.is_multipart():
+    if msg.get_content_maintype() == "multipart":
         parts = b"".join(bodystructure(p, extended) for p in msg.get_payload())
         subtype = astring(msg.get_content_subtype().lower())
+        # RFC 3501 body-type-mpart: 1*body SP media-subtype
         if not extended:
-            return b"(" + parts + subtype + b")"
+            return b"(" + parts + b" " + subtype + b")"
         params = [(k, v) for k, v in (msg.get_params() or [])[1:]]
-        return b"(" + parts + subtype + b" " + _params(params) + b" NIL NIL NIL)"
+        return b"(" + parts + b" " + subtype + b" " + _params(params) + b" NIL NIL NIL)"
     ctype = astring(msg.get_content_maintype().lower())
     subtype = astring(msg.get_content_subtype().lower())
     params = [(k, v) for k, v in (msg.get_params() or [])[1:]]

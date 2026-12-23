@@ -1,0 +1,29 @@
+name: attachment-fetch-concurrent-requests-download-once
+description: >
+  Two requests for the same missing attachment, sent back to back, both complete, and the server
+  is asked for the MIME part only once: the second request joins the first download or finds the
+  finished file.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      attachment: [report.txt, "Downloaded once.\n"]
+steps:
+  - wait: quiescent
+  - client.delete_attachment_file: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt}
+  - client.attachment_fetch: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt}
+    as: first
+  - client.attachment_fetch: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt}
+    as: second
+  - wait: {attachment: first, timeout: 60}
+  - wait: {attachment: second, timeout: 60}
+  - wait: {log: "UID FETCH 1 BODY\\.PEEK\\[2\\]", timeout: 30}
+expect:
+  attachment_results:
+    first: {status: complete, contents: "Downloaded once.\n", partials: false}
+    second: {status: complete, contents: "Downloaded once.\n", partials: false}
+  log_count: {"UID FETCH .*BODY\\.PEEK\\[2\\]": {min: 1, max: 1}}
+  running: true

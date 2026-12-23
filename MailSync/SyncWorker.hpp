@@ -55,11 +55,18 @@ class SyncWorker {
     std::set<std::string> foldersPastOrphanWait {};
 
     vector<string> idleFetchBodyIDs;
+
+    // Attachment downloads requested by a client, answered by ProcessAttachmentResult deltas.
+    struct AttachmentFetchRequest {
+        string requestId;
+        string fileId;
+    };
+    vector<AttachmentFetchRequest> idleAttachmentRequests;
     std::mutex idleMtx;
     std::condition_variable idleCv;
 
 public:
-    
+
     shared_ptr<Account> account;
 
     SyncWorker(shared_ptr<Account> account);
@@ -75,6 +82,10 @@ public:
     // `whileLocked` runs under idleMtx, so whatever it emits precedes the next idle event.
     void idleInterrupt(const std::function<void()> & whileLocked = nullptr);
     void idleQueueBodiesToSync(vector<string> & ids);
+    void idleQueueAttachmentFetch(const string & requestId, const string & fileId);
+    // Set from the client's automatic download preference. When false, body fetches skip ordinary
+    // attachment payloads; see storeBodyInParts.
+    static void setAutomaticAttachmentDownloads(bool enabled);
     void idleCycleIteration();
 
     
@@ -143,6 +154,12 @@ private:
     bool shouldCacheBodiesInFolder(Folder & folder);
     bool syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteStatus);
     void syncMessageBody(Message * message, Folder * preferredFolder);
+    bool storeFullBody(Message * message, const FetchableCopy & copy, ErrorCode * pError);
+    bool storeBodyInParts(Message * message, const FetchableCopy & copy, ErrorCode * pError);
+
+    void fetchQueuedAttachments();
+    void fetchAttachment(const string & fileId, const vector<string> & requestIds);
+    Encoding attachmentTransferEncoding(const FetchableCopy & copy, const string & partID, ErrorCode * pError);
 };
 
 

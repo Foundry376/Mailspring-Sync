@@ -18,6 +18,7 @@ runs against it, and what must be true afterwards. See test/README.md for the vo
 import email
 import email.utils
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -49,6 +50,9 @@ TEST_DIR = Path(__file__).resolve().parents[1]
 # recordings of two binaries) never delete each other's runs. HARNESS_RUNS_DIR overrides it.
 RUNS_DIR = Path(os.environ.get("HARNESS_RUNS_DIR") or TEST_DIR / "runs" / f"session-{os.getpid()}")
 
+
+
+_attachment_request_numbers = itertools.count(1)
 
 class ScenarioFailure(AssertionError):
     pass
@@ -150,6 +154,11 @@ class ScenarioRun:
 
     # -- setup --------------------------------------------------------------------------------
 
+    def _manual_attachment_downloads(self) -> bool:
+        """`attachment_downloads: manual` at the scenario's top level launches the engine with
+        automatic attachment downloads off (the client's preference set to off)."""
+        return self.sc.get("attachment_downloads") == "manual"
+
     def _note(self, msg: str):
         self.report.append(f"[{self.ms.elapsed() if self.ms else 0:6.1f}s] {msg}")
 
@@ -161,6 +170,8 @@ class ScenarioRun:
         kw = {k: v for k, v in spec.items() if k not in ("count", "self_addressed", "thread")}
         if "attachment" in kw:
             kw["attachment"] = tuple(kw["attachment"])
+        if "inline_image" in kw:
+            kw["inline_image"] = tuple(kw["inline_image"])
         out = []
         for _ in range(count):
             n = self.msg_counter
@@ -260,7 +271,8 @@ class ScenarioRun:
             kw.update(self.sc["account"])
         account = account_json(**kw)
         self.ms = MailsyncProcess(account, self.work, binary=self._initial_binary(), identity=self.sc.get("identity"),
-                                  verbose=True, env=self._engine_env())
+                                  verbose=True, env=self._engine_env(),
+                                  manual_attachment_downloads=self._manual_attachment_downloads())
         self.ms.note = self._note
 
     def _engine_env(self) -> dict:
@@ -416,11 +428,19 @@ class ScenarioRun:
         if "task" in arg:
             task_id = self.labels[arg["task"]]
             self._wait_task(task_id, float(arg.get("timeout", 60)))
+        if "attachment" in arg:
+            self._wait_attachment(self.labels[arg["attachment"]], float(arg.get("timeout", 60)))
         if "idle" in arg and self.spec.kind == "fake":
             self.server.imap.wait_for_idle(float(arg.get("timeout", 60)))
 
     def _problems_with(self, expect: dict) -> list:
         return [p for key, arg in expect.items() for p in getattr(self, f"expect_{key}")(arg)]
+
+    def _wait_attachment(self, request_id: str, timeout: float):
+        def done():
+            result = self.ms.attachment_result(request_id)
+            return result is not None and result.get("status") in ("complete", "failed")
+        self.ms.wait_for(done, timeout, f"attachment request {request_id} to finish")
 
     def _wait_task(self, task_id: str, timeout: float):
         def done():
@@ -465,7 +485,8 @@ class ScenarioRun:
         # started on. Relative paths resolve against test/, like the top-level `binary:`.
         binary = self._binary_path(arg["binary"]) if arg.get("binary") else self.binary
         self.ms = MailsyncProcess(account, self.work, binary=binary, identity=self.sc.get("identity"), verbose=True,
-                                  env=self._engine_env())
+                                  env=self._engine_env(),
+                                  manual_attachment_downloads=self._manual_attachment_downloads())
         self.ms.note = self._note
         self.ms.start()
         self._note(f"mailsync {self.ms.binary.resolve().name} restarted; migrate said: {self.ms.migrate_output}")
@@ -835,7 +856,52 @@ class ScenarioRun:
         if op == "send":   # a packet exactly as given, for requests the client would never form
             self.ms.send(dict(arg))
             return None
+        if op == "cache_delete_lock":
+            self._cache_delete_lock = sqlite3.connect(self.ms.config_dir / "attachment-cache-lock.sqlite", timeout=0)
+            self._cache_delete_lock.execute("BEGIN EXCLUSIVE")
+            return
+        if op == "cache_delete_unlock":
+            self._cache_delete_lock.close()
+            return
+        if op == "attachment_fetch":
+            return self._attachment_fetch(arg)
+        if op == "replace_attachment_file":
+            directory = self._attachment_dir(arg)
+            if not directory.exists():
+                raise ScenarioFailure(f"attachment directory {directory} does not exist")
+            (directory / arg["filename"]).write_text(arg["contents"])
+            return
+        if op == "delete_attachment_file":
+            directory = self._attachment_dir(arg)
+            if not directory.exists():
+                raise ScenarioFailure(f"attachment directory {directory} does not exist")
+            shutil.rmtree(directory)
+            return
         raise ScenarioFailure(f"unknown client op {op!r}")
+
+    def _file_id_for(self, arg: dict) -> str:
+        """{messages: {mailbox, uids}, filename}: the id of that attachment's File row."""
+        (message_id,) = self._resolve_messages(arg["messages"])
+        with self.ms.db() as c:
+            rows = c.execute("SELECT id, data FROM File").fetchall()
+        for file_id, data in rows:
+            file_json = json.loads(data)
+            if file_json.get("messageId") == message_id and file_json.get("filename") == arg["filename"]:
+                return file_id
+        raise ScenarioFailure(f"no attachment {arg['filename']!r} on {message_id} in the engine's database")
+
+    def _attachment_dir(self, arg: dict) -> Path:
+        file_id = self._file_id_for(arg).lower()
+        return self.ms.config_dir / "files" / file_id[0:2] / file_id[2:4] / file_id
+
+    def _attachment_fetch(self, arg: dict) -> str:
+        """Asks the engine for one attachment's bytes the way the client does. Returns the request
+        id; `as: label` then `wait: {attachment: label}` waits for its final result."""
+        file_id = self._file_id_for(arg)
+        request_id = f"req-{file_id[:12]}-{next(_attachment_request_numbers)}"
+        self.ms.attachment_fetch(request_id, file_id)
+        self._note(f"queued attachment fetch {request_id} for file {file_id}")
+        return request_id
 
     def _search(self, arg: dict) -> str:
         """`search-remote` on stdin, as the client sends it for a submitted query: `criteria`
@@ -1077,6 +1143,82 @@ class ScenarioRun:
                 return [f"log order: no /{pattern}/ after /{patterns[n - 1]}/" if n else f"log order: no /{pattern}/"]
             i += 1
         return []
+
+    def expect_attachment_files(self, arg: dict) -> list:
+        """{messages: {mailbox, uids}, bodyContains?, bodyStored?, files: {filename: {size?, contentId?, onDisk?}}}:
+        the File rows the engine recorded for one message, and whether each file's bytes are on disk.
+        `size` is compared exactly; `onDisk` checks the file at its MailUtils::pathForFile location."""
+        (message_id,) = self._resolve_messages(arg["messages"])
+        out = []
+        with self.ms.db() as c:
+            rows = {}
+            for file_id, data in c.execute("SELECT id, data FROM File").fetchall():
+                row = json.loads(data)
+                if row.get("messageId") == message_id:
+                    rows[row.get("filename")] = (file_id, row)
+            body = c.execute("SELECT value FROM MessageBody WHERE id = ?", (message_id,)).fetchone()
+        if "bodyStored" in arg and bool(body is not None and body[0] is not None) != arg["bodyStored"]:
+            out.append(f"body of {message_id} stored: expected {arg['bodyStored']}")
+        if "bodyContains" in arg:
+            text = body[0] if body and body[0] else ""
+            needles = arg["bodyContains"]
+            for needle in [needles] if isinstance(needles, str) else needles:
+                if needle not in text:
+                    out.append(f"body of {message_id} does not contain {needle!r}")
+        if "messageFields" in arg:
+            with self.ms.db() as c:
+                message_data = json.loads(c.execute("SELECT data FROM Message WHERE id = ?", (message_id,)).fetchone()[0])
+            for key, value in arg["messageFields"].items():
+                if message_data.get(key) != value:
+                    out.append(f"message {key}: {message_data.get(key)!r}, expected {value!r}")
+        for filename, want in arg.get("files", {}).items():
+            if filename not in rows:
+                out.append(f"no File row named {filename!r} on {message_id}")
+                continue
+            file_id, row = rows[filename]
+            if "size" in want and row.get("size") != want["size"]:
+                out.append(f"{filename}: size {row.get('size')}, expected {want['size']}")
+            if "contentId" in want and row.get("contentId") != want["contentId"]:
+                out.append(f"{filename}: contentId {row.get('contentId')!r}, expected {want['contentId']!r}")
+            if "onDisk" in want:
+                disk_id = file_id.lower()
+                on_disk = (self.ms.config_dir / "files" / disk_id[:2] / disk_id[2:4] / disk_id
+                           / row.get("localFilename", filename)).is_file()
+                if on_disk != want["onDisk"]:
+                    out.append(f"{filename}: on disk {on_disk}, expected {want['onDisk']}")
+        return out
+
+    def expect_attachment_results(self, arg: dict) -> list:
+        """{label: {status, errorKind?, retryable?, contents?, partials?}}: the final result of an
+        attachment request (`as: label` on client.attachment_fetch). `contents` is what the file
+        at the reported path must hold; `partials: false` forbids an unfinished download beside it."""
+        out = []
+        for label, want in arg.items():
+            result = self.ms.attachment_result(self.labels.get(label)) if label in self.labels else None
+            if result is None:
+                out.append(f"attachment {label}: no result arrived")
+                continue
+            if result.get("status") != want["status"]:
+                out.append(f"attachment {label}: status {result.get('status')!r}, expected {want['status']!r} "
+                           f"({result.get('message')})")
+                continue
+            for key in ("errorKind", "retryable"):
+                if key in want and result.get(key) != want[key]:
+                    out.append(f"attachment {label}: {key} {result.get(key)!r}, expected {want[key]!r}")
+            path = result.get("path")
+            if "contents" in want:
+                if not path or not os.path.isfile(path):
+                    out.append(f"attachment {label}: no file at reported path {path!r}")
+                else:
+                    with open(path, "rb") as f:
+                        actual = f.read().decode("utf-8")
+                    if actual != want["contents"]:
+                        out.append(f"attachment {label}: file holds {actual!r}, expected {want['contents']!r}")
+            if want.get("partials") is False and path:
+                leftovers = [n for n in os.listdir(os.path.dirname(path)) if n.startswith(".partial-")]
+                if leftovers:
+                    out.append(f"attachment {label}: unfinished downloads left beside the file: {leftovers}")
+        return out
 
     def expect_log_count(self, arg: dict) -> list:
         """{regex: n} or {regex: {min: a, max: b}}: how many log lines match, which bounds a

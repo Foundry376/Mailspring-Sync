@@ -149,7 +149,7 @@ struct CArg: public option::Arg
 #define USAGE_STRING "USAGE: CONFIG_DIR_PATH=/path IDENTITY_SERVER=https://id.getmailspring.com mailsync [options]\n\nOptions:"
 #define USAGE_IDENTITY "  --identity, -i  \tRequired: Mailspring Identity JSON with credentials."
 
-enum  optionIndex { UNKNOWN, HELP, IDENTITY, ACCOUNT, MODE, ORPHAN, VERBOSE };
+enum  optionIndex { UNKNOWN, HELP, IDENTITY, ACCOUNT, MODE, ORPHAN, VERBOSE, MANUAL_ATTACHMENT_DOWNLOADS };
 const option::Descriptor usage[] =
 {
     {UNKNOWN, 0,"" , "",        CArg::None,      USAGE_STRING },
@@ -159,6 +159,7 @@ const option::Descriptor usage[] =
     {MODE,    0,"m", "mode",    CArg::Required,  "  --mode, -m  \tRequired: sync, test, reset, calendar, migrate, or install-check." },
     {ORPHAN,  0,"o", "orphan",  CArg::None,      "  --orphan, -o  \tOptional: allow the process to run without a parent bound to stdin." },
     {VERBOSE, 0,"v", "verbose", CArg::None,      "  --verbose, -v  \tOptional: log all IMAP and SMTP traffic for debugging purposes." },
+    {MANUAL_ATTACHMENT_DOWNLOADS, 0, "", "manual-attachment-downloads", CArg::None, "  --manual-attachment-downloads  \tOptional: body fetches skip ordinary attachment payloads; they download when requested." },
     {0,0,0,0,0,0}
 };
 
@@ -1208,6 +1209,32 @@ void runListenOnMainThread(shared_ptr<Account> account) {
                 interruptForeground = true;
             }
 
+            if (type == "attachment-cache-capability") {
+                json result = {{"id", packet["requestId"]}, {"version", 1}};
+                SharedDeltaStream()->emit(DeltaStreamItem("persist", "ProcessAttachmentCacheCapability", {result}), 0);
+            }
+
+            if (type == "attachment-fetch") {
+                string requestId = packet["requestId"].get<string>();
+                string fileId = packet["fileId"].get<string>();
+                if (fgWorker) {
+                    fgWorker->idleQueueAttachmentFetch(requestId, fileId);
+                    interruptForeground = true;
+                } else {
+                    // The foreground worker starts after the first background pass, so there is
+                    // no session to download with yet. The client retries.
+                    json result = {
+                        {"id", requestId},
+                        {"fileId", fileId},
+                        {"status", "failed"},
+                        {"errorKind", "connection"},
+                        {"retryable", true},
+                        {"message", "Mailspring is still syncing this account."},
+                    };
+                    SharedDeltaStream()->emit(DeltaStreamItem("persist", "ProcessAttachmentResult", {result}), 0);
+                }
+            }
+
             if (type == "sync-calendar") {
                 // Requests not yet served. One arriving during a pass may follow a write the pass
                 // listed too early to see, so it earns one more pass, shared with any others.
@@ -1504,6 +1531,10 @@ string exectuablePath = argv[0];
 
     time_t createdAt = Identity::GetGlobal() ? Identity::GetGlobal()->createdAt() : time(0);
     MailUtils::setBaseIDVersion(createdAt);
+    if (options[MANUAL_ATTACHMENT_DOWNLOADS]) {
+        SyncWorker::setAutomaticAttachmentDownloads(false);
+    }
+
     if (options[VERBOSE]) {
         MailUtils::enableVerboseLogging();
     }

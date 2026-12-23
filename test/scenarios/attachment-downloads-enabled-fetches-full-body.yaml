@@ -1,0 +1,30 @@
+name: attachment-downloads-enabled-fetches-full-body
+description: >
+  Automatic attachment downloads default to on. A body fetch then downloads every attachment and
+  inline image with the message, as it did before the preference existed.
+source: default automatic attachment downloads compatibility
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120
+      inline_image: [logo@harness.test, logo.png, "\x89PNG-harness-logo-bytes"]
+      attachment: [report.txt, "Quarterly numbers, straight from the server.\n"]
+      extra_headers: {List-Unsubscribe: "<mailto:unsubscribe@example.test>", Importance: high}
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+expect:
+  attachment_files:
+    messages: {mailbox: INBOX, uids: [1]}
+    messageFields: {hListUnsub: "<mailto:unsubscribe@example.test>", hImportance: high}
+    bodyContains: "cid:logo@harness.test"
+    files:
+      logo.png: {contentId: logo@harness.test, onDisk: true}
+      report.txt: {size: 45, onDisk: true}
+  running: true
