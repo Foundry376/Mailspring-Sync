@@ -17,6 +17,7 @@ mailboxes:
   INBOX: {messages: 1}
 steps:
   - client.sync_calendar: {}
+  - wait: {log: "Fetching XOAuth2 access token \\(office365, Graph calendars\\)"}   # sent sooner, it can join the first refresh
   - client.sync_calendar: {}
   - wait: {log: "Microsoft calendar sync complete", count: 3, timeout: 90}
   - wait: {seconds: 15}
