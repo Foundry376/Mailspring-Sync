@@ -1,0 +1,29 @@
+name: carddav-delete-after-settings-change
+description: >
+  The DAV settings are cleared, and a contact of the previous server is deleted before the first
+  contact pass. The delete is refused like an edit (carddav-write-after-settings-change), so it
+  never reaches that server, nor does the mail password.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, dav: radicale, separate_dav: {personality: nextcloud, username: dav-user, password: dav-pass}}
+mailboxes:
+  INBOX: {messages: 1}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  - wait: {expect: {contacts_match_server: {}, contacts: {carddav: {uid-pat: Pat}}}, timeout: 60}
+  # No wait for quiescence, so the delete comes well before the pass 15s after launch.
+  - restart: {settings: {dav_url: null, dav_username: null, dav_password: null}, wait: false}
+  - client.task: {__cls: DestroyContactTask, cards_of: [uid-pat]}
+    as: delete
+  - wait: {task: delete}
+expect:
+  task_error: {delete: contacts-server-changed}
+  dav:
+    server: address_book
+    holds: {people: {pat.vcf: {has: ["FN:Pat"]}}}
+  contacts: {carddav: {uid-pat: null}, books: {carddav: 0}}
+  running: true
