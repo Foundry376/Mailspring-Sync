@@ -1,0 +1,25 @@
+name: carddav-group-contact-missing
+description: >
+  A contact group is renamed after the contact that holds its card is gone, as when the server gave
+  that card a new UID. The rename fails with not-found instead of crashing the engine.
+source: https://github.com/Foundry376/Mailspring-Sync/pull/228
+servers:
+  - {fake: dovecot, dav: radicale}
+mailboxes:
+  INBOX: {messages: 1}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+      friends.vcf: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:uid-friends\r\nFN:Friends\r\nN:Friends;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:uid-pat\r\nEND:VCARD\r\n"
+steps:
+  - wait: {expect: {contacts_match_server: {}}, timeout: 60}
+  # No wait for quiescence, so the rename comes well before the pass 15s after launch.
+  - restart: {wait: false, before: [{db.sql: "DELETE FROM Contact WHERE id = 'uid-friends'"}]}
+  - client.task: {__cls: SyncbackContactGroupTask, group: {id: uid-friends, name: Family}}
+    as: rename
+  - wait: {task: rename}
+expect:
+  task_error: {rename: not-found}
+  running: true

@@ -1470,6 +1470,16 @@ static void _refuseGraphContactGroups(shared_ptr<Account> account) {
     }
 }
 
+// The contact that holds a CardDAV group's card. The group can outlive it, and both go when the
+// account's contacts settings change.
+static shared_ptr<Contact> _contactGroupCard(MailStore * store, shared_ptr<Account> account, const string & id) {
+    auto contact = store->find<Contact>(Query().equal("id", id).equal("accountId", account->id()));
+    if (contact == nullptr) {
+        throw SyncException("not-found", "Contact group not found", false);
+    }
+    return contact;
+}
+
 void TaskProcessor::performLocalDestroyContact(Task * task) {
     vector<string> contactIds {};
     for (json & c : task->data()["contacts"]) {
@@ -1566,11 +1576,11 @@ void TaskProcessor::performLocalSyncbackContactGroup(Task * task) {
             if (!existing) {
                 return;
             }
+            auto contact = _contactGroupCard(store, account, id);
             existing->setName(name);
             store->save(existing.get());
-            
+
             // Update underlying contact and VCF
-            auto contact = store->find<Contact>(Query().equal("id", id));
             contact->setName(name);
             contact->mutateCardInInfo([&](shared_ptr<VCard> card) {
                 if (card->getName()) {
@@ -1616,10 +1626,7 @@ void TaskProcessor::performRemoteSyncbackContactGroup(Task * task) {
         auto gpeople = make_shared<GoogleContactsWorker>(account);
         gpeople->upsertContactGroup(group);
     } else {
-        auto contact = store->find<Contact>(Query().equal("id", id));
-        if (contact == nullptr) {
-            throw SyncException("not-found", "Contact group not found", false);
-        }
+        auto contact = _contactGroupCard(store, account, id);
         auto dav = make_shared<DAVWorker>(account);
         dav->writeAndResyncContact(contact);
     }
@@ -1683,10 +1690,7 @@ void TaskProcessor::performLocalChangeContactGroupMembership(Task * task) {
     } else {
         // Note: loaded here, not above: findLargeSet empties contactIds, which the gmail branch reads.
         auto contacts = store->findLargeSet<Contact>("id", contactIds);
-        auto contactForGroup = store->find<Contact>(Query().equal("id", groupId).equal("accountId", account->id()));
-        if (contactForGroup == nullptr) {
-            throw SyncException("not-found", "Contact group not found", false);
-        }
+        auto contactForGroup = _contactGroupCard(store, account, groupId);
 
         contactForGroup->mutateCardInInfo([&](shared_ptr<VCard> card) {
             if (direction == "add") {
@@ -1718,10 +1722,7 @@ void TaskProcessor::performRemoteChangeContactGroupMembership(Task * task) {
         gpeople->updateContactGroupMembership(group, contacts, direction);
 
     } else {
-        auto contactForGroup = store->find<Contact>(Query().equal("id", groupId).equal("accountId", account->id()));
-        if (contactForGroup == nullptr) {
-            throw SyncException("not-found", "Contact group not found", false);
-        }
+        auto contactForGroup = _contactGroupCard(store, account, groupId);
         auto dav = make_shared<DAVWorker>(account);
         dav->writeAndResyncContact(contactForGroup);
     }
