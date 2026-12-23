@@ -17,6 +17,7 @@ steps:
   - server.reject: {at: {hook: before_command, command: "^NOOP", mailbox: INBOX}, code: SERVERBUG, text: "Noop failed"}
   - client.search: {criteria: [subject, Message], folders: [INBOX]}
     as: refused
+  - wait: {log: 'Search \S+ in INBOX: 2 match\(es\)', count: 2, timeout: 30}
   - wait: {quiescent: true}
 expect:
   search:
