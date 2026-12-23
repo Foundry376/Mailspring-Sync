@@ -365,6 +365,13 @@ static string withScheme(const string & url) {
     return url.find("://") == string::npos ? "https://" + url : url;
 }
 
+// The https URL for an address, whatever scheme it came with. Every request that carries the login
+// goes to one, since a server's own hrefs can say http://.
+static string httpsURL(const string & url) {
+    size_t schemeEnd = url.find("://");
+    return "https://" + (schemeEnd == string::npos ? url : url.substr(schemeEnd + 3));
+}
+
 // The server the user entered as an https URL, a bare host given the scheme; "" for any other
 // scheme, since the password would follow (see wellKnownContextURL).
 static string enteredHTTPSURL(const string & entered) {
@@ -2628,7 +2635,7 @@ shared_ptr<DavXML> DAVWorker::performXMLRequest(DAVService service, string _url,
     // Apply rate limiting delay before making request (RFC 6585/7231 compliance)
     applyRateLimitDelay();
 
-    string url = _url.find("http") != 0 ? "https://" + _url : _url;
+    string url = httpsURL(_url);
 
     // HTTP Protocol Quirk: HTTP/2 Multiplexing Authentication Failures
     // The Baikal server (specifically the chulka/baikal:nginx Docker image) can fail
@@ -2685,7 +2692,7 @@ shared_ptr<DavXML> DAVWorker::performXMLRequest(DAVService service, string _url,
 }
 
 string DAVWorker::performVCardRequest(string _url, string method, string vcard, ETAG existingEtag) {
-    string url = _url.find("http") != 0 ? "https://" + _url : _url;
+    string url = httpsURL(_url);
     
     // Note: fetched before allocating requestData, because an OAuth token refresh can throw.
     string authorization = getAuthorizationHeader(DAVService::Contacts);
@@ -2718,7 +2725,7 @@ string DAVWorker::performVCardRequest(string _url, string method, string vcard, 
 }
 
 string DAVWorker::performICSRequest(string _url, string method, string icsData, ETAG existingEtag) {
-    string url = _url.find("http") != 0 ? "https://" + _url : _url;
+    string url = httpsURL(_url);
 
     // Note: fetched before allocating requestData, because an OAuth token refresh can throw.
     string authorization = getAuthorizationHeader(DAVService::Calendar);

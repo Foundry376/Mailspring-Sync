@@ -3,8 +3,9 @@ description: >
   CalDAV and CardDAV discovery find the account's calendars and contacts over https alone,
   whatever https://host/.well-known answers: a redirect to the root, a redirect to another path
   (Nextcloud, where "/" is the web UI), nothing (the root is tried), or a redirect to http://,
-  which is ignored. The fake's http side redirects
-  every .well-known to itself, and the harness fails any scenario that sends it a DAV request.
+  which is ignored. Nor does a server whose answers give http:// addresses get the login over http:
+  they are asked over https. The fake's http side redirects every .well-known to itself, and the
+  harness fails any scenario that sends it a DAV request.
 source: RFC 6764 section 6, "clients MUST first attempt an HTTP connection with TLS"
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
@@ -13,6 +14,7 @@ servers:
   - {fake: dovecot, dav: nextcloud}
   - {fake: dovecot, dav: no-well-known}
   - {fake: dovecot, dav: well-known-to-http}
+  - {fake: dovecot, dav: http-hrefs}
 mailboxes:
   INBOX: {messages: 1}
 calendars:

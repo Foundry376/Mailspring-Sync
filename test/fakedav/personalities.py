@@ -22,6 +22,8 @@ class Personality:
     address_book_principal: str = ""
     split_hosts: bool = False                  # each root on a host of its own, caldav.* and carddav.*
     lookup_refused: bool = False               # the identity server refuses a Mailspring ID, as one no longer valid
+    principal_origin: str = ""                 # put before the principal's href; {host} is this server
+    home_origin: str = ""                      # and before the home sets'
     web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
     redirects_to_slash: bool = False           # the DAV root's address without its last slash is a redirect to it
     root_status: Optional[int] = None          # "/" is a website's, answering this whatever the login
@@ -74,6 +76,8 @@ PERSONALITIES = {p.name: p for p in [
             address_book_principal="/carddav/{user}/", address_book_home="/carddav/{user}/"),
     # A server that doesn't know it is behind a TLS-terminating proxy builds http:// redirects.
     replace(RADICALE, name="well-known-to-http", well_known="http://{host}/"),
+    # The same server, building whole http:// hrefs. A URL's scheme can be in any case (RFC 3986 section 3.1).
+    replace(RADICALE, name="http-hrefs", principal_origin="http://{host}", home_origin="HTTP://{host}"),
     # GMX and Robur have no sync-collection (see DAVWorker::runForCalendarWithSyncToken).
     replace(RADICALE, name="without-sync-collection", sync_collection=False),
     # Open-Xchange behind a proxy that maps /servlet/dav/ to its root, which its hrefs don't mention,
