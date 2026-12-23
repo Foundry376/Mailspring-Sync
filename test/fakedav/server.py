@@ -224,6 +224,7 @@ class FakeDavServer:
         query = ET.fromstring(body)
         requested = [child.tag for child in query.find(tag("d:prop"))]
         multistatus = element("d:multistatus")
+        delay = collection.report_delay
         if query.tag == tag("d:sync-collection"):
             if not self.personality.sync_collection:
                 return _error(403, "d:supported-report")
@@ -243,14 +244,17 @@ class FakeDavServer:
                                            element("d:status", text="HTTP/1.1 507 Insufficient Storage")))
             if self._lists_itself(collection):
                 multistatus.append(self._properties(self.collection_path(collection).rstrip("/"),
-                                                    [element("d:getetag", text=f"book{len(collection.changes)}")],
+                                                    [element("d:getetag", text=f"self{len(collection.changes)}")],
                                                     requested))
         elif query.tag in (tag("c:calendar-multiget"), tag("card:addressbook-multiget")):
             names = []
             for href in query.findall(tag("d:href")):
                 found, name = self._find(urlparse(href.text).path)
                 if found is collection and not name and self._lists_itself(collection):
-                    return Response(400, "Bad Request")
+                    if collection.kind == "address_book":
+                        return Response(400, "Bad Request")
+                    delay += self.personality.calendar_lists_itself
+                    continue
                 if found is collection and name:
                     names.append(name)
                 else:
@@ -263,11 +267,13 @@ class FakeDavServer:
             return _error(403, "d:supported-report")
         multistatus.extend(self._resource(collection, name, requested) for name in names)
         response = _xml(multistatus)
-        response.delay = collection.report_delay
+        response.delay = delay
         return response
 
     def _lists_itself(self, collection: Collection) -> bool:
-        return self.personality.address_book_lists_itself and collection.kind == "address_book"
+        if collection.kind == "calendar":
+            return self.personality.calendar_lists_itself is not None
+        return self.personality.address_book_lists_itself
 
     def _refusal(self, collection: Collection, name: str, headers: dict) -> Optional[Response]:
         existing = collection.resources.get(name)
