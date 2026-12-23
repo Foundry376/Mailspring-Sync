@@ -1,0 +1,32 @@
+name: body-sync-window-narrower
+description: >
+  The client can narrow the body sync window from its default 90 days (--body-sync-days).
+  The first pass after the change runs the cache cleanup rather than waiting out the hour:
+  it purges the bodies older than the new window that were fetched more than 14 days ago,
+  with their attachment files, and recounts bodiesWanted, the client's sync progress total.
+source: SyncWorker::bodySyncCutoff; LS_BODY_SYNC_DAYS
+servers:
+  - {fake: dovecot}
+mailboxes:
+  INBOX:
+    messages: {count: 2, attachment: [report.bin, "0123456789abcdef0123456789abcdef"], age_days: 60}
+  Archive:
+    messages: {count: 1, attachment: [recent.bin, "0123456789abcdef0123456789abcdef"], age_days: 10}
+steps:
+  - wait: quiescent
+  - assert:
+      files: {INBOX: {1: true, 2: true}, Archive: {1: true}}
+      folder_status: {INBOX: {bodiesWanted: 2, bodySyncDays: null}, Archive: {bodiesWanted: 1}}
+  - restart:
+      args: [--body-sync-days, 30]
+      before:
+        - db.sql: "UPDATE MessageBody SET fetchedAt = datetime('now', '-20 days')"
+  - wait: {log: "-- 2 message bodies deleted from local cache", timeout: 60}
+  - wait: {quiescent: true}
+expect:
+  files: {INBOX: {1: false, 2: false}, Archive: {1: true}}
+  folder_status:
+    INBOX: {bodiesWanted: 0, bodiesPresent: 0, bodySyncDays: 30}
+    Archive: {bodiesWanted: 1, bodiesPresent: 1, bodySyncDays: 30}
+  db_matches_server: {}
+  running: true

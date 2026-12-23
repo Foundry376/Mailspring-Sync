@@ -39,6 +39,7 @@ static string MAILSPRING_FOLDER_PREFIX_V2 = "Mailspring";
 #define LS_BODIES_PRESENT           "bodiesPresent"  // *
 #define LS_BODIES_WANTED            "bodiesWanted"   // *
 #define LS_LAST_CLEANUP             "lastCleanup"
+#define LS_BODY_SYNC_DAYS           "bodySyncDays"   // the --body-sync-days of the last cleanup
 /// IMPORTANT: deep/shallow are only used for some IMAP servers
 #define LS_LAST_SHALLOW             "lastShallow"
 #define LS_LAST_DEEP                "lastDeep"

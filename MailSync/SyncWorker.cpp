@@ -9,6 +9,7 @@
 //  in 'LICENSE.md', which is part of the Mailspring-Sync package.
 //
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -47,6 +48,10 @@
 // thousands of messages can take days. The ORPHAN_SWEEP_MAX_WAIT environment variable (seconds)
 // overrides it so the test harness can reach it.
 #define ORPHAN_SWEEP_MAX_WAIT       60 * 60 * 24
+// Bodies of messages newer than this are downloaded ahead of time and kept; older ones are
+// fetched when the client asks and purged again by cleanMessageCache. The client overrides it
+// (--body-sync-days) from its preferences; 0 keeps every body.
+#define BODY_SYNC_DEFAULT_DAYS      90
 
 #define MAX_FULL_HEADERS_REQUEST_SIZE  1024
 // How many messages a folder can hold and still be swept in a single UID range during initial
@@ -60,6 +65,8 @@
 
 using namespace mailcore;
 using namespace std;
+
+static int _bodySyncDays = BODY_SYNC_DEFAULT_DAYS;
 
 static time_t orphanSweepMaxWait() {
     static const time_t wait = [] {
@@ -786,13 +793,23 @@ bool SyncWorker::syncNow()
         // these queries are expensive so we do this infrequently and increment
         // blindly as we download bodies.
         time_t lastCleanup = localStatus.count(LS_LAST_CLEANUP) ? localStatus[LS_LAST_CLEANUP].get<time_t>() : 0;
+        // A new window (--body-sync-days) changes which bodies are wanted, so the cleanup and
+        // the counts run on the first pass after it changes rather than within the hour. Only a
+        // window other than the default is recorded, so a folder saved by an older engine (or
+        // with the default) is unchanged and keeps its hourly schedule.
+        bool windowChanged = localStatus.value(LS_BODY_SYNC_DAYS, BODY_SYNC_DEFAULT_DAYS) != _bodySyncDays;
         // Note: <= 1, not == 1. syncedMinUID is seeded from UIDNEXT, which some servers report as
         // 0, and only the non-CONDSTORE deep scan normalises 0 to 1 - so on a CONDSTORE folder it
         // can sit at 0 forever, and == 1 would mean the body cache is never trimmed and
         // LS_BODIES_WANTED (the UI's progress denominator) is never written.
-        if (syncedMinUID <= 1 && (time(0) - lastCleanup > CACHE_CLEANUP_INTERVAL)) {
+        if (syncedMinUID <= 1 && (windowChanged || time(0) - lastCleanup > CACHE_CLEANUP_INTERVAL)) {
             cleanMessageCache(*folder);
             localStatus[LS_LAST_CLEANUP] = time(0);
+            if (_bodySyncDays == BODY_SYNC_DEFAULT_DAYS) {
+                localStatus.erase(LS_BODY_SYNC_DAYS);
+            } else {
+                localStatus[LS_BODY_SYNC_DAYS] = _bodySyncDays;
+            }
         }
 
         // Save a general flag that indicates whether we're still doing stuff
@@ -1554,7 +1571,7 @@ void SyncWorker::cleanMessageCache(Folder & folder) {
         "SELECT Message.id, Message.data FROM Message INNER JOIN MessageBody ON MessageBody.id = Message.id "
         "WHERE MessageBody.fetchedAt < datetime('now', '-14 days') AND Message.draft = 0 AND Message.date < ? "
         "AND Message.id IN (SELECT messageId FROM MessageFolder WHERE accountId = ? AND folderId = ? AND remoteUID > 0)");
-    expired.bind(1, (double)(time(0) - maxAgeForBodySync(folder)));
+    expired.bind(1, bodySyncCutoff());
     expired.bind(2, folder.accountId());
     expired.bind(3, folder.id());
     vector<string> ids;
@@ -1591,8 +1608,15 @@ void SyncWorker::cleanMessageCache(Folder & folder) {
 
 // Message Body Sync
 
-time_t SyncWorker::maxAgeForBodySync(Folder & folder) {
-    return 24 * 60 * 60 * 30 * 3; // three months TODO pref!
+void SyncWorker::setBodySyncDays(int days) {
+    _bodySyncDays = days;
+}
+
+double SyncWorker::bodySyncCutoff() {
+    if (_bodySyncDays == 0) {
+        return numeric_limits<double>::lowest();
+    }
+    return (double)time(0) - _bodySyncDays * 24.0 * 60 * 60;
 }
 
 bool SyncWorker::shouldCacheBodiesInFolder(Folder & folder) {
@@ -1637,11 +1661,23 @@ long long SyncWorker::countBodiesNeeded(Folder & folder) {
     if (!shouldCacheBodiesInFolder(folder)) {
         return 0;
     }
+    // With no window every message with a server copy here is wanted, so count the folder's
+    // copies on MessageFolderUIDIndex: the date walk below would check every message in the
+    // account, for each folder. GROUP BY, because two copies share a body, and because its
+    // sort is several times faster than COUNT(DISTINCT) on a 100k-copy folder (47 vs 164 ms).
+    if (_bodySyncDays == 0) {
+        SQLite::Statement count(store->db(),
+            "SELECT COUNT(*) FROM (SELECT messageId FROM MessageFolder WHERE accountId = ? AND folderId = ? AND remoteUID > 0 GROUP BY messageId)");
+        count.bind(1, folder.accountId());
+        count.bind(2, folder.id());
+        count.executeStep();
+        return count.getColumn(0).getInt64();
+    }
     long long total = 0;
     for (const string * candidates : {&RECENT_BODY_CANDIDATES, &OLDER_DRAFT_BODY_CANDIDATES}) {
         SQLite::Statement count(store->db(), "SELECT COUNT(*) " + *candidates + HAS_SERVER_COPY_IN_FOLDER);
         count.bind(1, folder.accountId());
-        count.bind(2, (double)(time(0) - maxAgeForBodySync(folder)));
+        count.bind(2, bodySyncCutoff());
         count.bind(3, folder.id());
         count.executeStep();
         total += count.getColumn(0).getInt64();
@@ -1660,25 +1696,30 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
     vector<string> ids{};
     vector<shared_ptr<Message>> results{};
 
-    // Newest first, stopping at the limit: each index is walked from now downwards and
-    // each message checked for a copy here and a missing body.
     const size_t limit = 30;
-    const string tail = HAS_SERVER_COPY_IN_FOLDER +
-        " AND NOT EXISTS (SELECT 1 FROM MessageBody WHERE MessageBody.id = Message.id)"
-        " ORDER BY Message.date DESC LIMIT ?";
-    double cutoff = (double)(time(0) - maxAgeForBodySync(folder)); // three months TODO pref!
-    SQLite::Statement recent(store->db(), "SELECT Message.id " + RECENT_BODY_CANDIDATES + tail);
-    SQLite::Statement drafts(store->db(), "SELECT Message.id " + OLDER_DRAFT_BODY_CANDIDATES + tail);
-    for (SQLite::Statement * missing : {&recent, &drafts}) {
-        if (ids.size() >= limit) {
-            break;
-        }
-        missing->bind(1, folder.accountId());
-        missing->bind(2, cutoff);
-        missing->bind(3, folder.id());
-        missing->bind(4, (int)(limit - ids.size()));
-        while (missing->executeStep()) {
-            ids.push_back(missing->getColumn(0).getString());
+    StoredBodyUIDs stored {};
+    if (_bodySyncDays == 0) {
+        stored = findMissingBodiesByUID(folder, limit, ids);
+    } else {
+        // Newest first, stopping at the limit: each index is walked from now downwards and
+        // each message checked for a copy here and a missing body.
+        const string tail = HAS_SERVER_COPY_IN_FOLDER +
+            " AND NOT EXISTS (SELECT 1 FROM MessageBody WHERE MessageBody.id = Message.id)"
+            " ORDER BY Message.date DESC LIMIT ?";
+        double cutoff = bodySyncCutoff();
+        SQLite::Statement recent(store->db(), "SELECT Message.id " + RECENT_BODY_CANDIDATES + tail);
+        SQLite::Statement drafts(store->db(), "SELECT Message.id " + OLDER_DRAFT_BODY_CANDIDATES + tail);
+        for (SQLite::Statement * missing : {&recent, &drafts}) {
+            if (ids.size() >= limit) {
+                break;
+            }
+            missing->bind(1, folder.accountId());
+            missing->bind(2, cutoff);
+            missing->bind(3, folder.id());
+            missing->bind(4, (int)(limit - ids.size()));
+            while (missing->executeStep()) {
+                ids.push_back(missing->getColumn(0).getString());
+            }
         }
     }
     
@@ -1750,8 +1791,88 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
             throw;
         }
     }
-    
+
+    // Only now: a batch that throws releases reservations inside the UIDs it walked.
+    if (_bodySyncDays == 0) {
+        storedBodyUIDs[folder.id()] = stored;
+    }
+
     return results.size() > 0;
+}
+
+/*
+ With no window every server copy in the folder is wanted. Walking the account's date index,
+ as for a window, would check every message in the account on each pass once they are all
+ stored, and re-check the stored ones for each batch while they download. This walks the
+ folder's copies by UID instead and remembers the UIDs lo..hi it found stored, so a pass checks
+ only the copies above them (new mail; UIDs are never reused) and below them (the backlog,
+ newest first). Copies can still appear inside lo..hi: a deep scan finds a UID it missed, or
+ the copies are relinked after a UIDVALIDITY change. So the range is dropped when UIDVALIDITY
+ changes and every CACHE_CLEANUP_INTERVAL, at the cost of one walk of the folder. Returns the
+ range to keep once this batch is reserved and fetched.
+ */
+SyncWorker::StoredBodyUIDs SyncWorker::findMissingBodiesByUID(Folder & folder, size_t limit, vector<string> & ids) {
+    json & ls = folder.localStatus();
+    long long uidvalidity = (ls.count(LS_UIDVALIDITY) && ls[LS_UIDVALIDITY].is_number()) ? ls[LS_UIDVALIDITY].get<long long>() : 0;
+
+    // Two statements: SQLite answers a lone MIN or MAX from the end of the index.
+    auto uidBound = [&](const string & fn) {
+        SQLite::Statement bound(store->db(), "SELECT " + fn + "(remoteUID) FROM MessageFolder WHERE accountId = ? AND folderId = ? AND remoteUID > 0");
+        bound.bind(1, folder.accountId());
+        bound.bind(2, folder.id());
+        bound.executeStep();
+        return bound.getColumn(0).isNull() ? 0LL : bound.getColumn(0).getInt64();
+    };
+    long long topUID = uidBound("MAX");
+    long long bottomUID = uidBound("MIN");
+
+    StoredBodyUIDs prev { time(0), uidvalidity, topUID + 1, topUID }; // none yet: the backlog starts at the top
+    auto it = storedBodyUIDs.find(folder.id());
+    if (it != storedBodyUIDs.end() && it->second.uidvalidity == uidvalidity && time(0) >= it->second.since && time(0) - it->second.since < CACHE_CLEANUP_INTERVAL) {
+        prev = it->second;
+    }
+    StoredBodyUIDs next = prev;
+
+    // The literal remoteUID > 0 lets SQLite use the partial MessageFolderUIDIndex. It comes
+    // after the bound terms: given two lower bounds the planner starts the range at the first.
+    const string missing =
+        "SELECT messageId, remoteUID FROM MessageFolder WHERE accountId = ? AND folderId = ? AND remoteUID > ? AND remoteUID < ? AND remoteUID > 0 "
+        "AND NOT EXISTS (SELECT 1 FROM MessageBody WHERE MessageBody.id = MessageFolder.messageId) ";
+    auto add = [&](SQLite::Statement & query, long long after, long long before, size_t count) {
+        query.bind(1, folder.accountId());
+        query.bind(2, folder.id());
+        query.bind(3, after);
+        query.bind(4, before);
+        query.bind(5, (long long)count);
+        size_t rows = 0;
+        long long last = 0;
+        while (query.executeStep()) {
+            string id = query.getColumn(0).getString();
+            // Two copies of a message in one folder share its body.
+            if (find(ids.begin(), ids.end(), id) == ids.end()) {
+                ids.push_back(id);
+            }
+            last = query.getColumn(1).getInt64();
+            rows++;
+        }
+        return make_pair(rows, last);
+    };
+
+    // New mail above the range, oldest first, so a full batch still leaves a range ending at
+    // the last copy it returned.
+    SQLite::Statement above(store->db(), missing + "ORDER BY remoteUID ASC LIMIT ?");
+    auto found = add(above, prev.hi, topUID + 1, limit);
+    next.hi = found.first < limit ? max(prev.hi, topUID) : found.second;
+
+    // Then the backlog below it, newest first. A short batch covers the folder down to its
+    // lowest copy; a scan still in progress adds older copies below that.
+    size_t room = limit - found.first;
+    if (room > 0) {
+        SQLite::Statement below(store->db(), missing + "ORDER BY remoteUID DESC LIMIT ?");
+        found = add(below, 0, prev.lo, room);
+        next.lo = found.first < room ? min(prev.lo, bottomUID > 0 ? bottomUID : 1) : found.second;
+    }
+    return next;
 }
 
 /*

@@ -63,6 +63,8 @@ Modes: `sync`, `test` (auth validation), `reset` (clear account data), `migrate`
 
 In `sync` mode the engine logs to `mailsync-<accountId>.log` in `CONFIG_DIR_PATH`, rotating at 5 MB. `--verbose` adds every IMAP and SMTP session's traffic except AUTH payloads; each unbroken run of sent data keeps only its first 4 KB, so an APPEND, SMTP DATA or command over 4 KB ends in one `sent [N bytes not logged]` line. The client passes `--verbose` while the "Enable verbose IMAP / SMTP logging" preference is on, and the test harness always does.
 
+`--body-sync-days N` (0 to 36500, default 90) is the body sync window: `syncMessageBodies` downloads the bodies of messages from the last N days ahead of time, and `cleanMessageCache` purges older ones 14 days after they were fetched. 0 keeps every body outside Spam and Trash; it finds them by walking each folder's copies by UID (`findMissingBodiesByUID`) instead of by date. The client passes it from its `core.sync.bodySyncDays` preference and relaunches the process when that changes; `LS_BODY_SYNC_DAYS` makes the first pass after a change run the cleanup and recount `LS_BODIES_WANTED`. An invalid value fails option parsing (exit 1).
+
 For debugging in Xcode/Visual Studio, configure the debugger to pass `--identity`, `--account`, and `--mode` arguments.
 
 ## Architecture

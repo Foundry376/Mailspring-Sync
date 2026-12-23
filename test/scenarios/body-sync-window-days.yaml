@@ -1,0 +1,34 @@
+name: body-sync-window-days
+description: >
+  The client can widen the body sync window from its default 90 days (--body-sync-days).
+  Bodies of messages inside the window are downloaded without the client asking, and the
+  cache cleanup keeps them however long ago they were fetched. A message older than the
+  window is fetched only when the client asks, and purged again 14 days later. A message's
+  attachment files stand in for its body: they are written with it and purged with it.
+source: SyncWorker::bodySyncCutoff
+servers:
+  - {fake: dovecot}
+args: [--body-sync-days, 180]
+mailboxes:
+  INBOX:
+    messages: {count: 2, attachment: [report.bin, "0123456789abcdef0123456789abcdef"], age_days: 120}
+  Archive:
+    messages: {count: 1, attachment: [old.bin, "0123456789abcdef0123456789abcdef"], age_days: 400}
+steps:
+  - wait: quiescent
+  - assert: {files: {INBOX: {1: true, 2: true}}}
+  - client.need_bodies: {messages: {mailbox: Archive, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+  - assert: {files: {Archive: {1: true}}}
+  - restart:
+      before:
+        - db.sql: "UPDATE MessageBody SET fetchedAt = datetime('now', '-20 days')"
+  - wait: quiescent
+  - force_scans: {keys: [lastCleanup]}
+  - wait: {log: "-- 1 message bodies deleted from local cache", timeout: 60}
+  - wait: {quiescent: true}
+expect:
+  files: {INBOX: {1: true, 2: true}, Archive: {1: false}}
+  db_matches_server: {}
+  running: true

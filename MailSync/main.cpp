@@ -143,13 +143,26 @@ struct CArg: public option::Arg
     {
         return (option.arg == 0 || option.arg[0] == 0) ? option::ARG_OK : option::ARG_IGNORE;
     }
+    // A whole number of days, from 0 to a century, in digits only (no sign or spaces).
+    static ArgStatus Days(const Option& option, bool)
+    {
+        if (option.arg == 0 || option.arg[0] == 0 || strlen(option.arg) > 5) {
+            return option::ARG_ILLEGAL;
+        }
+        for (const char * c = option.arg; *c; c++) {
+            if (*c < '0' || *c > '9') {
+                return option::ARG_ILLEGAL;
+            }
+        }
+        return atoi(option.arg) <= 36500 ? option::ARG_OK : option::ARG_ILLEGAL;
+    }
 };
 
 // Important do not change these without updating result code 2 check below
 #define USAGE_STRING "USAGE: CONFIG_DIR_PATH=/path IDENTITY_SERVER=https://id.getmailspring.com mailsync [options]\n\nOptions:"
 #define USAGE_IDENTITY "  --identity, -i  \tRequired: Mailspring Identity JSON with credentials."
 
-enum  optionIndex { UNKNOWN, HELP, IDENTITY, ACCOUNT, MODE, ORPHAN, VERBOSE };
+enum  optionIndex { UNKNOWN, HELP, IDENTITY, ACCOUNT, MODE, ORPHAN, VERBOSE, BODY_SYNC_DAYS };
 const option::Descriptor usage[] =
 {
     {UNKNOWN, 0,"" , "",        CArg::None,      USAGE_STRING },
@@ -159,6 +172,7 @@ const option::Descriptor usage[] =
     {MODE,    0,"m", "mode",    CArg::Required,  "  --mode, -m  \tRequired: sync, test, reset, calendar, migrate, or install-check." },
     {ORPHAN,  0,"o", "orphan",  CArg::None,      "  --orphan, -o  \tOptional: allow the process to run without a parent bound to stdin." },
     {VERBOSE, 0,"v", "verbose", CArg::None,      "  --verbose, -v  \tOptional: log all IMAP and SMTP traffic for debugging purposes." },
+    {BODY_SYNC_DAYS, 0,"", "body-sync-days", CArg::Days, "  --body-sync-days  \tOptional: download and keep the bodies of messages from the last N days (default 90, 0 for all)." },
     {0,0,0,0,0,0}
 };
 
@@ -1463,6 +1477,9 @@ string exectuablePath = argv[0];
     MailUtils::setBaseIDVersion(createdAt);
     if (options[VERBOSE]) {
         MailUtils::enableVerboseLogging();
+    }
+    if (options[BODY_SYNC_DAYS]) {
+        SyncWorker::setBodySyncDays(atoi(options[BODY_SYNC_DAYS].arg));
     }
 
     // setup curl

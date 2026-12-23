@@ -113,7 +113,7 @@ Steps:
 | `server.dav_personality: {name, kind}`, `server.dav_password: {password, kind}` | the DAV server answers as another personality, or accepts only a new password, from now on; `kind: calendar` picks a separate calendar server |
 | `force_scans: {}` | backdate `lastDeep`/`lastShallow` in the DB and wake (see Stopgaps) |
 | `db.sql: [statements]` | write the stopped engine's database (only under `restart: {before: [...]}`), to reproduce a stored state whose producing path is unknown; every derived layer must be written consistently |
-| `restart: {binary: path, before: [steps], settings: {key: value}}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen); `settings:` changes the account's settings as "Update Settings..." does, a null removing one |
+| `restart: {binary: path, args: [...], before: [steps], settings: {key: value}}` | stop and relaunch on the same database, optionally with another build or command-line options; `before:` runs steps while the engine is stopped (server state it did not watch happen); `settings:` changes the account's settings as "Update Settings..." does, a null removing one |
 | `snapshot: name`, `assert: {...}` | mid-scenario checkpoints |
 
 A scenario may also start on another build with a top-level `binary: ab/mailsync-0df7864`
@@ -132,6 +132,9 @@ long the orphan sweep waits for a folder that has not been fully scanned, `CALEN
 (seconds since the epoch) pins the calendar sync window's "now", so fixture events keep fixed dates,
 and `CALENDAR_SYNC_INTERVAL` (seconds; default 15 minutes) is the time between calendar passes,
 with contacts every fifth.
+A top-level `args: [...]` is added to the `--mode sync` command line on every launch, for the
+options the client passes from its preferences, such as `--body-sync-days`; `restart: {args: [...]}`
+replaces them from that launch on, as when the user changes the preference.
 
 Expectations: `db_matches_server` (placements: every (folder, UID) on the server is a
 message locally with the same Message-ID and tracked flags, and nothing local is missing on

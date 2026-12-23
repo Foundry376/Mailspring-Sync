@@ -259,8 +259,15 @@ class ScenarioRun:
         if self.sc.get("account"):
             kw.update(self.sc["account"])
         account = account_json(**kw)
-        self.ms = MailsyncProcess(account, self.work, binary=self._initial_binary(), verbose=True, env=self._engine_env())
+        self.ms = MailsyncProcess(account, self.work, binary=self._initial_binary(), verbose=True, env=self._engine_env(),
+                                  args=self._engine_args())
         self.ms.note = self._note
+
+    def _engine_args(self) -> list:
+        """A scenario's top-level `args:` is added to the engine's command line, for the
+        options the client passes from its preferences (e.g. --body-sync-days). A restart's
+        `args:` replaces them from then on, as when the user changes the preference."""
+        return [str(a) for a in self.sc.get("args") or []]
 
     def _engine_env(self) -> dict:
         """A scenario's top-level `env:` is added to the engine's environment, for the knobs the
@@ -463,7 +470,10 @@ class ScenarioRun:
         # Without `binary:` the restart lands on the build under test, whatever the scenario
         # started on. Relative paths resolve against test/, like the top-level `binary:`.
         binary = self._binary_path(arg["binary"]) if arg.get("binary") else self.binary
-        self.ms = MailsyncProcess(account, self.work, binary=binary, verbose=True, env=self._engine_env())
+        if "args" in arg:
+            self.sc["args"] = arg["args"]
+        self.ms = MailsyncProcess(account, self.work, binary=binary, verbose=True, env=self._engine_env(),
+                                  args=self._engine_args())
         self.ms.note = self._note
         self.ms.start()
         self._note(f"mailsync {self.ms.binary.resolve().name} restarted; migrate said: {self.ms.migrate_output}")
