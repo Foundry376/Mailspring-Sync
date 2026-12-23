@@ -1,0 +1,32 @@
+name: carddav-address-book-saved-without-scheme
+description: >
+  An address book found through the "/" guess was saved without https:// by versions through 2.0.2.
+  After an update it is still the same address book: its contacts stay, instead of being removed and
+  fetched again, and its URL is saved whole.
+source: https://github.com/Foundry376/Mailspring-Sync/pull/228
+servers:
+  - {fake: dovecot, dav: no-well-known}
+mailboxes:
+  INBOX: {messages: 1}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  # The first contact pass starts 15s after launch.
+  - wait: {expect: {contacts_match_server: {}}, timeout: 60}
+  - wait: {log: "Address book 'People' https://.*: selected", timeout: 15}
+  - restart:
+      before:
+        - db.sql: "UPDATE ContactBook SET data = json_set(data, '$.url', replace(json_extract(data, '$.url'), 'https://', ''))"
+  # Added since, so its arrival shows the second contact pass is over.
+  - server.dav_put: {collection: people, resource: sam.vcf, data: {uid: uid-sam, name: Sam, email: sam@example.net}}
+  - wait: {expect: {contacts_match_server: {}}, timeout: 60}
+  # The log is written every few seconds, and log_absent proves nothing before that.
+  - wait: {log: "Address book 'People' https://.*: selected", count: 2, timeout: 15}
+expect:
+  contacts_match_server: {}
+  contacts: {books: {carddav: 1}}
+  log_absent: ["Selected address book changed", "contacts and [0-9]+ groups of the previous address book"]
+  running: true

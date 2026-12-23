@@ -355,12 +355,14 @@ static bool wellKnownAnswered(long httpStatus) {
     return httpStatus >= 200 && httpStatus < 500 && httpStatus != 408 && httpStatus != 429;
 }
 
+static string withScheme(const string & url) {
+    return url.find("://") == string::npos ? "https://" + url : url;
+}
+
 // The server the user entered as an https URL, a bare host given the scheme; "" for any other
 // scheme, since the password would follow (see wellKnownContextURL).
-static string enteredHTTPSURL(string url) {
-    if (url.find("://") == string::npos) {
-        url = "https://" + url;
-    }
+static string enteredHTTPSURL(const string & entered) {
+    const string url = withScheme(entered);
     return url.rfind("https://", 0) == 0 ? url : "";
 }
 
@@ -855,9 +857,11 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
     // order or the preference changes. One passed over, like Nextcloud's "Recently contacted"
     // synced before the preference existed, is replaced.
     size_t chosenIndex = preferredAddressBook(books);
-    if (existing && existing->url() != "") {
+    // Versions through 2.0.2 saved a book found through the "/" guess without the scheme.
+    const string heldURL = existing && existing->url() != "" ? withScheme(existing->url()) : "";
+    if (heldURL != "") {
         for (size_t i = 0; i < books.size(); i++) {
-            if (books[i].skipReason == "" && normalizeHref(books[i].url) == normalizeHref(existing->url())) {
+            if (books[i].skipReason == "" && normalizeHref(books[i].url) == normalizeHref(heldURL)) {
                 chosenIndex = i;
                 break;
             }
@@ -871,8 +875,8 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
 
     if (!existing) {
         existing = make_shared<ContactBook>(account->id() + "-default", account->id());
-    } else if (existing->url() != "" && existing->url() != chosen.url) {
-        logger->info("- Selected address book changed from {}, syncing it in full", existing->url());
+    } else if (heldURL != "" && heldURL != chosen.url) {
+        logger->info("- Selected address book changed from {}, syncing it in full", heldURL);
         removeContactsInBook(existing);
         existing->setCtag("");
         existing->setSyncToken("");
@@ -888,8 +892,9 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
 
 /*
  Removes every contact and group synced from this book. Called when a different address book is
- selected, or the account's settings change: an initial sync-collection only reports the members of the new book (RFC 6578
- section 3.4), so the previous book's cards would otherwise stay in the contact list.
+ selected, or the account's settings change: an initial sync-collection only reports the members of
+ the new book (RFC 6578 section 3.4), so the previous book's cards would otherwise stay in the
+ contact list.
 */
 void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
     auto contacts = store->findAll<Contact>(Query().equal("bookId", ab->id()));
@@ -1413,7 +1418,7 @@ bool DAVWorker::runForAddressBookWithSyncToken(shared_ptr<ContactBook> ab, int r
 
     string syncToken = ab->syncToken();
     bool isInitialSync = syncToken.empty();
-    const string bookPath = normalizeHref(ab->url().find("://") == string::npos ? "https://" + ab->url() : ab->url());
+    const string bookPath = normalizeHref(withScheme(ab->url()));
 
     // Accumulated data across pagination requests
     vector<string> neededHrefs;
@@ -1931,8 +1936,7 @@ void DAVWorker::runCalendars() {
     // Every response counts as listed, not only those passing the VEVENT filter: a 207 is
     // per-resource (RFC 4918 section 9.1), so an error propstat is not an unlisted calendar.
     // The home collection answers for itself too, and never counts.
-    string homePath = normalizeHref(
-        calendarHomeURL.find("://") == string::npos ? "https://" + calendarHomeURL : calendarHomeURL);
+    string homePath = normalizeHref(withScheme(calendarHomeURL));
     const string homePrefix = normalizeHref(calPathPrefix);
     if (homePrefix != "" && homePath.rfind(homePrefix + "/", 0) == 0) {
         homePath = homePath.substr(homePrefix.size());   // the hrefs it is compared with lack it
