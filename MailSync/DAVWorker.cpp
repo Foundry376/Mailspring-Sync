@@ -371,10 +371,14 @@ static string hostOfHTTPSURL(const string & url) {
     return url.substr(strlen("https://"), pathStart == string::npos ? string::npos : pathStart - strlen("https://"));
 }
 
+static string hostWithoutPort(const string & hostAndPort) {
+    return lowercased(hostAndPort.substr(0, hostAndPort.find(':')));
+}
+
 // The domain a host is in: example.com for caldav.example.com, and for example.com itself. "" for
 // an IP address or a bare name, which are in none.
 static string domainOfHost(const string & hostAndPort) {
-    const string host = lowercased(hostAndPort.substr(0, hostAndPort.find(':')));
+    const string host = hostWithoutPort(hostAndPort);
     size_t firstDot = host.find('.');
     if (firstDot == string::npos || host.find_first_not_of("0123456789.") == string::npos) {
         return "";
@@ -383,7 +387,7 @@ static string domainOfHost(const string & hostAndPort) {
 }
 
 static bool isHostInDomain(const string & hostAndPort, const string & domain) {
-    const string host = lowercased(hostAndPort.substr(0, hostAndPort.find(':')));
+    const string host = hostWithoutPort(hostAndPort);
     const string suffix = "." + domain;
     return host.size() > suffix.size() && host.compare(host.size() - suffix.size(), string::npos, suffix) == 0;
 }
@@ -997,8 +1001,16 @@ string DAVWorker::homeSetURLOnEnteredServer(DAVService service, const string & u
     if (domain == "") {
         return "";
     }
-    const string named = davHostForDomain(terms, domain, domain);
-    if (named == host || !isHostInDomain(named, domain)) {
+    string named = "";
+    try {
+        named = davHostForDomain(terms, domain, domain);
+    } catch (SyncException & e) {
+        // It refuses a Mailspring ID that is no longer valid, which isn't the DAV login refused.
+        if (!answeredWithRefusal(e)) {
+            throw;
+        }
+    }
+    if (hostWithoutPort(named) == hostWithoutPort(host) || !isHostInDomain(named, domain)) {
         return "";
     }
     logger->info("{}: nothing at {} ({}), trying {}", terms.protocol, host, missing, named);

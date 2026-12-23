@@ -435,6 +435,8 @@ class _IdentityHandler(_Handler):
         if self.path != "/api/resolve-dav-hosts":
             return self._reply(Response(404))
         dav = self.server.dav
+        if dav.personality.lookup_refused:
+            return self._reply(Response(401))
         hosts = {"caldavHost": dav.host, "carddavHost": dav.host}
         if dav.personality.split_hosts:
             # For a server the user entered, the engine sends its domain and never its name. Production

@@ -21,6 +21,7 @@ class Personality:
     address_book_context: Optional[str] = None
     address_book_principal: str = ""
     split_hosts: bool = False                  # each root on a host of its own, caldav.* and carddav.*
+    lookup_refused: bool = False               # the identity server answers 401: the Mailspring ID is no longer valid
     web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
     forbidden_root: bool = False               # "/" is a website's, a 403 whatever the login
     sync_collection: bool = True               # RFC 6578
@@ -61,6 +62,10 @@ PERSONALITIES = {p.name: p for p in [
     # NEEDS-RECORDING: Fastmail's 404s were measured without a login; the paths are the baseline.
     replace(RADICALE, name="split-hosts", split_hosts=True, well_known="https://{host}/{service}/", context="/caldav/",
             principal="/caldav/{user}/", calendar_home="/caldav/{user}/", address_book_context="/carddav/",
+            address_book_principal="/carddav/{user}/", address_book_home="/carddav/{user}/"),
+    replace(RADICALE, name="split-hosts-lookup-refused", split_hosts=True, lookup_refused=True,
+            well_known="https://{host}/{service}/", context="/caldav/", principal="/caldav/{user}/",
+            calendar_home="/caldav/{user}/", address_book_context="/carddav/",
             address_book_principal="/carddav/{user}/", address_book_home="/carddav/{user}/"),
     # A server that doesn't know it is behind a TLS-terminating proxy builds http:// redirects.
     replace(RADICALE, name="well-known-to-http", well_known="http://{host}/"),

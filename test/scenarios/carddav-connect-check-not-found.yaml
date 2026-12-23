@@ -1,10 +1,12 @@
 name: carddav-connect-check-not-found
 description: >
   The server entered has calendars but no contacts, and both boxes are ticked: the calendar check
-  passes, and "Connect Account" fails with "not found" for the contacts server.
+  passes, and "Connect Account" fails with "not found" for the contacts server. That holds when the
+  identity server, asked for another host, refuses the Mailspring ID: the DAV login wasn't refused.
 source: https://github.com/Foundry376/Mailspring/issues/3174
 servers:
   - {fake: dovecot, smtp: true, dav: split-hosts, dav_url: "caldav.elsewhere.test:{port}"}
+  - {fake: dovecot, smtp: true, dav: split-hosts-lookup-refused, dav_url: "caldav.provider.test:{port}"}
 mailboxes:
   INBOX: {messages: 1}
 steps:
