@@ -259,7 +259,8 @@ class ScenarioRun:
         if self.sc.get("account"):
             kw.update(self.sc["account"])
         account = account_json(**kw)
-        self.ms = MailsyncProcess(account, self.work, binary=self._initial_binary(), verbose=True, env=self._engine_env())
+        self.ms = MailsyncProcess(account, self.work, binary=self._initial_binary(), identity=self.sc.get("identity"),
+                                  verbose=True, env=self._engine_env())
         self.ms.note = self._note
 
     def _engine_env(self) -> dict:
@@ -463,7 +464,8 @@ class ScenarioRun:
         # Without `binary:` the restart lands on the build under test, whatever the scenario
         # started on. Relative paths resolve against test/, like the top-level `binary:`.
         binary = self._binary_path(arg["binary"]) if arg.get("binary") else self.binary
-        self.ms = MailsyncProcess(account, self.work, binary=binary, verbose=True, env=self._engine_env())
+        self.ms = MailsyncProcess(account, self.work, binary=binary, identity=self.sc.get("identity"), verbose=True,
+                                  env=self._engine_env())
         self.ms.note = self._note
         self.ms.start()
         self._note(f"mailsync {self.ms.binary.resolve().name} restarted; migrate said: {self.ms.migrate_output}")

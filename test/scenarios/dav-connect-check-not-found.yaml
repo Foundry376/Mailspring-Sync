@@ -1,0 +1,23 @@
+name: dav-connect-check-not-found
+description: >
+  Nothing names a calendar or an address book at the address entered or elsewhere on its host: its
+  DAV root is gone, its front page answers 403 or 501, or every address is a web page. "Connect
+  Account" checks for both and fails with one error for the server, since the address is likely wrong.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+servers:
+  - {fake: dovecot, smtp: true, dav: dav-moved, dav_url: "https://{host}/nothing-here/"}
+  - {fake: dovecot, smtp: true, dav: forbidden-root, dav_url: "https://{host}/nothing-here/"}
+  - {fake: dovecot, smtp: true, dav: unknown-method-root, dav_url: "https://{host}/nothing-here/"}
+  - {fake: dovecot, smtp: true, dav: website, dav_url: "https://{host}/nothing-here/"}
+mailboxes:
+  INBOX: {messages: 1}
+steps:
+  - wait: quiescent
+expect:
+  test_auth:
+    error: ErrorDAVNotFound
+    error_service: dav
+    log: ["(?s)CALDAV-.*CARDDAV-"]
+    # Stopped before SMTP, whose check sends the user a test email on every try.
+    log_absent: ["----------SMTP----------"]
+  running: true

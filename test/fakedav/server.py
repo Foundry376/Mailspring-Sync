@@ -154,8 +154,10 @@ class FakeDavServer:
                 return Response(301, headers={"Location": target})
             if path == "/" and self.personality.web_ui:
                 return Response(302, headers={"Location": self.personality.web_ui})
-            if path == "/" and self.personality.forbidden_root:
-                return Response(403)
+            if path == "/" and self.personality.root_status:
+                return Response(self.personality.root_status)
+            if self.personality.web_page and path.startswith(self.personality.web_page):
+                return Response(200, "<!doctype html><title>Welcome</title><p>A web page<br>", {"Content-Type": "text/html"})
             if self.personality.mount:
                 if not path.startswith(self.personality.mount + "/"):
                     return Response(405)
@@ -435,7 +437,7 @@ class _IdentityHandler(_Handler):
         if self.path != "/api/resolve-dav-hosts":
             return self._reply(Response(404))
         dav = self.server.dav
-        if dav.personality.lookup_refused:
+        if dav.personality.lookup_refused and self.headers.get("Authorization"):
             return self._reply(Response(401))
         hosts = {"caldavHost": dav.host, "carddavHost": dav.host}
         if dav.personality.split_hosts:

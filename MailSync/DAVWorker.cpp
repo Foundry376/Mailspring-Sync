@@ -342,6 +342,12 @@ static bool answeredNotThere(const SyncException & e) {
     return e.key.find("404") != string::npos || e.key.find("405") != string::npos || e.key.find("406") != string::npos;
 }
 
+// Whether something other than a DAV service answered: a web page, or a 501, as Zoho's calendar host
+// gives. It can be passing, as during maintenance, so on its own it is retried.
+static bool answeredWithoutDAV(const SyncException & e) {
+    return e.key == "Unable to parse CalDav XML" || e.key.find("501") != string::npos;
+}
+
 static bool answeredWithRefusal(const SyncException & e) {
     return e.key.find("401") != string::npos || e.key.find("403") != string::npos;
 }
@@ -489,11 +495,12 @@ static const DiscoveryTerms ContactsDiscovery = {
 // The host the identity server names for the service, from its provider table or DNS SRV records, or
 // `domain` itself when it knows none. SRV goes through a server API so that this C++ does no DNS
 // lookups: on Windows they're a pain, and on Linux they bind the binary to one glibc version.
+// Sent without the Mailspring ID, which it doesn't need: a 401 for one that is no longer valid would
+// read as the DAV server refusing the login.
 static string davHostForDomain(const DiscoveryTerms & terms, const string & domain, const string & imapHost) {
-    json payload = {{"domain", domain}, {"imapHost", imapHost}};
-    json result = PerformJSONRequest(
-        CreateIdentityRequest("/api/resolve-dav-hosts", "POST", payload.dump().c_str())
-    );
+    const string url = MailUtils::getEnvUTF8("IDENTITY_SERVER") + "/api/resolve-dav-hosts";
+    const string payload = json{{"domain", domain}, {"imapHost", imapHost}}.dump();
+    json result = PerformJSONRequest(CreateJSONRequest(url, "POST", "", payload.c_str()));
     string key = string(terms.wellKnown) + "Host";
     return result.count(key) ? result[key].get<string>() : "";
 }
@@ -963,6 +970,7 @@ string DAVWorker::homeSetURLOnEnteredServer(DAVService service, const string & u
     const DiscoveryTerms & terms = service == DAVService::Calendar ? CalendarDiscovery : ContactsDiscovery;
     const string host = hostOfHTTPSURL(url);
     string homeSetURL = "";
+    std::exception_ptr withoutDAV = nullptr;   // thrown when nothing turns up elsewhere, so sync retries
 
     size_t pathStart = url.find("/", strlen("https://"));
     const bool hasPath = pathStart != string::npos && pathStart + 1 < url.size();
@@ -975,7 +983,9 @@ string DAVWorker::homeSetURLOnEnteredServer(DAVService service, const string & u
                 return homeSetURL;
             }
         } catch (SyncException & e) {
-            if (!answeredNotThere(e) && !answeredWithRedirect(e)) {
+            if (answeredWithoutDAV(e)) {
+                withoutDAV = std::current_exception();
+            } else if (!answeredNotThere(e) && !answeredWithRedirect(e)) {
                 throw;
             }
             missing = e.key;
@@ -989,7 +999,9 @@ string DAVWorker::homeSetURLOnEnteredServer(DAVService service, const string & u
             return homeSetURL;
         }
     } catch (SyncException & e) {
-        if (!answeredNotThere(e)) {
+        if (answeredWithoutDAV(e)) {
+            withoutDAV = std::current_exception();
+        } else if (!answeredNotThere(e)) {
             throw;
         }
         missing = e.key;
@@ -998,23 +1010,15 @@ string DAVWorker::homeSetURLOnEnteredServer(DAVService service, const string & u
     // iCloud and Fastmail serve calendars and contacts on two hosts that don't mention each other.
     // The login goes to the host named, so only one in the domain of the host entered will do.
     const string domain = domainOfHost(host);
-    if (domain == "") {
-        return "";
+    const string named = domain == "" ? "" : davHostForDomain(terms, domain, domain);
+    if (isHostInDomain(named, domain) && hostWithoutPort(named) != hostWithoutPort(host)) {
+        logger->info("{}: nothing at {} ({}), trying {}", terms.protocol, host, missing, named);
+        homeSetURL = homeSetURLOnHost(service, named, false, missing, principalAnswer);
     }
-    string named = "";
-    try {
-        named = davHostForDomain(terms, domain, domain);
-    } catch (SyncException & e) {
-        // It refuses a Mailspring ID that is no longer valid, which isn't the DAV login refused.
-        if (!answeredWithRefusal(e)) {
-            throw;
-        }
+    if (homeSetURL == "" && withoutDAV) {
+        std::rethrow_exception(withoutDAV);
     }
-    if (hostWithoutPort(named) == hostWithoutPort(host) || !isHostInDomain(named, domain)) {
-        return "";
-    }
-    logger->info("{}: nothing at {} ({}), trying {}", terms.protocol, host, missing, named);
-    return homeSetURLOnHost(service, named, false, missing, principalAnswer);
+    return homeSetURL;
 }
 
 /*

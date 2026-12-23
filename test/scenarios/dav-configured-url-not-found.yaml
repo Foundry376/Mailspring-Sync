@@ -1,13 +1,14 @@
 name: dav-configured-url-not-found
 description: >
-  The address entered is a 404, or redirects, which the engine doesn't follow with a password. The
-  host names its DAV root in .well-known, so calendars and contacts are found there.
+  The address entered is a 404, a web page, or redirects, which the engine doesn't follow with a
+  password. The host names its DAV root in .well-known, so calendars and contacts are found there.
 source: https://github.com/Foundry376/Mailspring/issues/3174
 env:
   CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
 servers:
   - {fake: dovecot, dav: nextcloud, dav_url: "https://{host}/nothing-here/"}
   - {fake: dovecot, dav: radicale, dav_url: "https://{host}/.well-known/caldav"}
+  - {fake: dovecot, dav: nextcloud-app-page, dav_url: "https://{host}/apps/calendar/"}
 mailboxes:
   INBOX: {messages: 1}
 calendars:

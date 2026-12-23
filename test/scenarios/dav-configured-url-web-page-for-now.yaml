@@ -1,0 +1,31 @@
+name: dav-configured-url-web-page-for-now
+description: >
+  Every address on the entered server is a web page at launch, as during maintenance. Unlike a server
+  that says it has no calendars or contacts, it is asked again on later passes, so both sync once it
+  is back, without a restart.
+source: https://github.com/Foundry376/Mailspring/issues/3174
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+  CALENDAR_SYNC_INTERVAL: 2     # contacts every 10s
+servers:
+  - {fake: dovecot, dav: website, dav_url: "https://{host}/dav/"}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+address_books:
+  people:
+    name: People
+    cards:
+      pat.vcf: {uid: uid-pat, name: Pat, email: pat@example.net}
+steps:
+  - wait: {log: "Calendar sync pass 2", timeout: 60}
+  - server.dav_personality: {name: radicale}
+  - wait: {expect: {contacts_match_server: {}, calendars_match_server: {}}, timeout: 40}
+expect:
+  contacts_match_server: {}
+  calendars_match_server: {}
+  running: true

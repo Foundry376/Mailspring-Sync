@@ -21,9 +21,10 @@ class Personality:
     address_book_context: Optional[str] = None
     address_book_principal: str = ""
     split_hosts: bool = False                  # each root on a host of its own, caldav.* and carddav.*
-    lookup_refused: bool = False               # the identity server answers 401: the Mailspring ID is no longer valid
+    lookup_refused: bool = False               # the identity server refuses a Mailspring ID, as one no longer valid
     web_ui: Optional[str] = None               # where "/" redirects, on a host whose DAV root is elsewhere
-    forbidden_root: bool = False               # "/" is a website's, a 403 whatever the login
+    root_status: Optional[int] = None          # "/" is a website's, answering this whatever the login
+    web_page: Optional[str] = None             # below this path every request gets a 200 with a web page
     sync_collection: bool = True               # RFC 6578
     mount: str = ""                            # a proxy serves the DAV root here; hrefs leave it out
     refuse_tls: bool = False                   # every TLS connection is closed unanswered
@@ -78,8 +79,16 @@ PERSONALITIES = {p.name: p for p in [
             principal="/principals/users/{user}", calendar_home="/caldav/", address_book_home="/carddav/"),
     # .well-known names a DAV root that answers 404, as after a server moves its DAV service.
     replace(RADICALE, name="dav-moved", well_known="https://{host}/moved/"),
-    # A website with no DAV service, which refuses a PROPFIND of its front page.
-    replace(RADICALE, name="forbidden-root", well_known=None, forbidden_root=True),
+    # Websites with no DAV service. The first refuses a PROPFIND of its front page, the second doesn't
+    # know the method, as Zoho's calendar host, and the third answers it as a visit.
+    replace(RADICALE, name="forbidden-root", well_known=None, root_status=403),
+    replace(RADICALE, name="unknown-method-root", well_known=None, root_status=501),
+    replace(RADICALE, name="website", well_known=None, web_page="/"),
+    # Nextcloud, whose calendar app has an address of its own for the browser.
+    replace(RADICALE, name="nextcloud-app-page", well_known="https://{host}/remote.php/dav/", context="/remote.php/dav/",
+            principal="/remote.php/dav/principals/users/{user}/",
+            calendar_home="/remote.php/dav/calendars/{user}/",
+            address_book_home="/remote.php/dav/addressbooks/users/{user}/", web_page="/apps/"),
     # Someone on the network path drops TLS, leaving cleartext as the only answer.
     replace(RADICALE, name="tls-refused", refuse_tls=True),
     # iCloud, on a first contact sync: its address book comes first in the listing, its href without

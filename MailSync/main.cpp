@@ -500,20 +500,21 @@ static json _rejectedCertificate(string service, string host, unsigned int port,
     return certificate;
 }
 
+static string _notFoundError(DAVService service) {
+    return service == DAVService::Calendar ? "ErrorCalendarNotFound" : "ErrorContactsNotFound";
+}
+
 // Whether the server entered in the account's settings answers with a calendar or address book home.
 // Returns "" when it does, or the error code for the client: the certificate is not trusted,
 // the login is refused, nothing names the service there, or the server can't be reached.
-// Only a server the user entered is checked: a calendar or contacts problem never stops mail sync,
-// so a discovered one isn't the user's to fix here.
-static string _testDAVServer(DAVService service, shared_ptr<Account> account) {
+static string _testDAVService(DAVService service, shared_ptr<Account> account) {
     const bool calendars = service == DAVService::Calendar;
-    const string notFound = calendars ? "ErrorCalendarNotFound" : "ErrorContactsNotFound";
     try {
         DAVWorker worker(account);
         string home = worker.resolveHomeSetURL(service);
         if (home == "") {
             alogger.log(string("No ") + (calendars ? "calendar" : "address book") + " home was found at " + account->DAVURL() + ".\n");
-            return notFound;
+            return _notFoundError(service);
         }
         alogger.log((calendars ? "Calendar home: " : "Address book home: ") + home + "\n");
         return "";
@@ -525,12 +526,49 @@ static string _testDAVServer(DAVService service, shared_ptr<Account> account) {
         if (ex.key.find("Code: 401") != string::npos || ex.key.find("Code: 403") != string::npos) {
             return "ErrorAuthentication";
         }
+        // The last two: a web page, or a server that doesn't know the request (Zoho's calendar host).
         if (ex.key.find("Code: 404") != string::npos || ex.key.find("Code: 405") != string::npos ||
-            ex.key.find("Code: 406") != string::npos) {
-            return notFound;
+            ex.key.find("Code: 406") != string::npos || ex.key == "Unable to parse CalDav XML" ||
+            ex.key.find("Code: 501") != string::npos) {
+            return _notFoundError(service);
         }
         return "ErrorConnection";
     }
+}
+
+// Checks the entered server for each service set to use it. Returns "" or the error code for the
+// client, with the service it is about in `errorService`. A service that isn't found doesn't stop the
+// other's check, so the user learns which one the server lacks, or that it has neither.
+// Only a server the user entered is checked: a calendar or contacts problem never stops mail sync,
+// so a discovered one isn't the user's to fix here.
+static string _testDAVServer(shared_ptr<Account> account, string & errorService) {
+    string missing = "";
+    string missingService = "";
+    for (DAVService service : {DAVService::Calendar, DAVService::Contacts}) {
+        const bool calendars = service == DAVService::Calendar;
+        if (account->DAVURL() == "" || !(calendars ? account->DAVCalendar() : account->DAVContacts())) {
+            continue;
+        }
+        alogger.log(calendars ? "\n\n----------CALDAV----------\n" : "\n\n----------CARDDAV----------\n");
+        errorService = calendars ? "caldav" : "carddav";
+        const string error = _testDAVService(service, account);
+        if (error == "") {
+            continue;
+        }
+        if (error != _notFoundError(service)) {
+            return error;
+        }
+        if (missing != "") {
+            errorService = "dav";
+            return "ErrorDAVNotFound";
+        }
+        missing = error;
+        missingService = errorService;
+    }
+    if (missing != "") {
+        errorService = missingService;
+    }
+    return missing;
 }
 
 int runTestAuth(shared_ptr<Account> account, string & errorService) {
@@ -614,21 +652,9 @@ int runTestAuth(shared_ptr<Account> account, string & errorService) {
 
     // calendar and contacts, before SMTP: checking SMTP sends the user a test email, so a problem
     // with either must stop the test before it does, or every retry sends one more.
-    if (account->DAVCalendar() && account->DAVURL() != "") {
-        alogger.log("\n\n----------CALDAV----------\n");
-        errorService = "caldav";
-        davError = _testDAVServer(DAVService::Calendar, account);
-        if (davError != "") {
-            goto done;
-        }
-    }
-    if (account->DAVContacts() && account->DAVURL() != "") {
-        alogger.log("\n\n----------CARDDAV----------\n");
-        errorService = "carddav";
-        davError = _testDAVServer(DAVService::Contacts, account);
-        if (davError != "") {
-            goto done;
-        }
+    davError = _testDAVServer(account, errorService);
+    if (davError != "") {
+        goto done;
     }
 
     if (account->sendsViaGraph()) {

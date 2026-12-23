@@ -280,7 +280,8 @@ An event or card may also be its whole iCalendar or vCard text.
 `dav_url: "https://{host}/path/"` on the entry sets the account's own DAV address, which the engine
 uses instead of asking the identity server; `{host}` is the fake's host and port. Any other host
 name reaches the fake too, with `{port}`, if its certificate has the name
-(`certificates/make_local_ca.sh`), as `split-hosts` needs.
+(`certificates/make_local_ca.sh`), as `split-hosts` needs. A scenario's top-level `identity:` is the
+Mailspring ID the engine starts with; without one the user is signed out.
 
 `separate_dav: {personality, username, password}` on the entry adds a DAV server of its own,
 apart from the mail host, that accepts only that login. It holds the `calendars` and
