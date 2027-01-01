@@ -1,0 +1,31 @@
+name: attachment-downloads-disabled-skips-payload
+description: >
+  With automatic attachment downloads off, fetching a message body reads its text and the MIME
+  structure only. The ordinary attachment keeps a File row with its decoded size, and no bytes
+  reach disk.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120    # past the body prefetch window, so only the explicit need-bodies fetches it
+      attachment: [report.txt, "Quarterly numbers, straight from the server.\n"]
+      extra_headers: {List-Unsubscribe: "<mailto:unsubscribe@example.test>", Importance: high}
+attachment_downloads: manual
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+expect:
+  log_present: ["UID FETCH 1 BODY\\.PEEK\\[1\\]"]
+  log_absent: ["UID FETCH 1 BODY\\.PEEK\\[2\\]"]
+  attachment_files:
+    messages: {mailbox: INBOX, uids: [1]}
+    messageFields: {hListUnsub: "<mailto:unsubscribe@example.test>", hImportance: high}
+    bodyContains: "This is the body of message 1."
+    files:
+      report.txt: {size: 45, onDisk: false}
+  running: true

@@ -1,0 +1,20 @@
+name: attachment-fetch-restores-empty-file
+description: Fetching an empty attachment publishes a zero-byte file and removes the partial.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+attachment_downloads: manual
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      attachment: [empty.txt, ""]
+steps:
+  - wait: quiescent
+  - client.attachment_fetch: {messages: {mailbox: INBOX, uids: [1]}, filename: empty.txt}
+    as: empty
+  - wait: {attachment: empty, timeout: 60}
+expect:
+  attachment_results:
+    empty: {status: complete, contents: "", partials: false}
+  running: true

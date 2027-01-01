@@ -9,6 +9,10 @@
 //  in 'LICENSE.md', which is part of the Mailspring-Sync package.
 //
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <fstream>
 #include <map>
 #include <set>
 
@@ -25,9 +29,13 @@
 #include "constants.h"
 #include "ProgressCollectors.hpp"
 #include "SyncException.hpp"
+#include <StanfordCPPLib/exceptions.h>
 
 
 #define CACHE_CLEANUP_INTERVAL      60 * 60
+
+// Read per body fetch; set from the client's attachment download preference.
+static std::atomic<bool> automaticAttachmentDownloads { true };
 #define SHALLOW_SCAN_INTERVAL       60 * 2
 #define DEEP_SCAN_INTERVAL          60 * 10
 // How often we verify a CONDSTORE+QRESYNC folder against the server in full. These servers tell us
@@ -126,10 +134,18 @@ void SyncWorker::idleQueueBodiesToSync(vector<string> & ids) {
     }
 }
 
+void SyncWorker::idleQueueAttachmentFetch(const string & requestId, const string & fileId) {
+    // called on main thread
+    std::unique_lock<std::mutex> lck(idleMtx);
+    idleAttachmentRequests.push_back({requestId, fileId});
+}
+
 void SyncWorker::idleCycleIteration()
 {
     // allocated mailcore objects freed when `pool` is removed from the stack
     AutoreleasePool pool;
+
+    fetchQueuedAttachments();
 
     // Run body requests from the client. The inbox is the folder this worker keeps
     // selected, so a copy there is fetched without a SELECT.
@@ -1774,6 +1790,10 @@ void SyncWorker::releaseUnattemptedBodyFetches() {
  (typically expunged since our last scan) is skipped in favour of the next one; any other
  error is thrown to the caller.
  */
+void SyncWorker::setAutomaticAttachmentDownloads(bool enabled) {
+    automaticAttachmentDownloads.store(enabled);
+}
+
 void SyncWorker::syncMessageBody(Message * message, Folder * preferredFolder) {
     // allocated mailcore objects freed when `pool` is removed from the stack
     AutoreleasePool pool;
@@ -1785,15 +1805,13 @@ void SyncWorker::syncMessageBody(Message * message, Folder * preferredFolder) {
     }
 
     for (auto & candidate : candidates) {
-        IMAPProgress cb;
         ErrorCode err = ErrorCode::ErrorNone;
-        string folderPath = candidate.folder->path();
-        String path(AS_MCSTR(folderPath));
-
-        Data * data = session.fetchMessageByUID(&path, candidate.uid, &cb, &err);
+        bool stored = automaticAttachmentDownloads.load()
+            ? storeFullBody(message, candidate, &err)
+            : storeBodyInParts(message, candidate, &err);
         if (err != ErrorNone) {
             logger->error("Unable to fetch body for message \"{}\" ({} UID {}). Error {}",
-                          message->subject(), folderPath, candidate.uid, ErrorCodeToTypeMap[err]);
+                          message->subject(), candidate.folder->path(), candidate.uid, ErrorCodeToTypeMap[err]);
 
             if (err == ErrorFetch) {
                 // The copy we know about may already be gone - the sync worker may not have
@@ -1803,18 +1821,480 @@ void SyncWorker::syncMessageBody(Message * message, Folder * preferredFolder) {
 
             throw SyncException(err, "syncMessageBody - fetchMessageByUID");
         }
-        if (data == nullptr) {
-            logger->error("fetchMessageByUID returned null data for message \"{}\" ({} UID {})",
-                          message->subject(), folderPath, candidate.uid);
-            continue;
-        }
-        MessageParser * messageParser = MessageParser::messageParserWithData(data);
-        if (messageParser == nullptr) {
-            logger->error("MessageParser::messageParserWithData returned null for message \"{}\" ({} UID {})",
-                          message->subject(), folderPath, candidate.uid);
+        if (stored) {
             return;
         }
-        processor->retrievedMessageBody(message, messageParser);
+    }
+}
+
+// Fetches the whole message, attachments included, when automatic downloads are enabled.
+bool SyncWorker::storeFullBody(Message * message, const FetchableCopy & copy, ErrorCode * pError) {
+    string folderPath = copy.folder->path();
+    String path(AS_MCSTR(folderPath));
+    IMAPProgress cb;
+    Data * data = session.fetchMessageByUID(&path, copy.uid, &cb, pError);
+    if (*pError != ErrorNone) {
+        return false;
+    }
+    if (data == nullptr) {
+        logger->error("fetchMessageByUID returned null data for message \"{}\" ({} UID {})",
+                      message->subject(), folderPath, copy.uid);
+        return false;
+    }
+    MessageParser * messageParser = MessageParser::messageParserWithData(data);
+    if (messageParser == nullptr) {
+        logger->error("MessageParser::messageParserWithData returned null for message \"{}\" ({} UID {})",
+                      message->subject(), folderPath, copy.uid);
+        return false;
+    }
+    processor->retrievedMessageBody(message, messageParser);
+    return true;
+}
+
+namespace {
+
+// Decoded octets of a part whose payload was not fetched. The BODYSTRUCTURE size is the encoded
+// length, which excludes the CRLF that precedes the next boundary (RFC 2046), so it is exact for
+// 7bit, 8bit and binary bodies. Base64 lines are 76 characters joined by CRLF; the character count
+// is recovered from the octets, and the unknown '=' padding makes the estimate up to two octets
+// high. Quoted-printable has no exact estimate. Either is corrected to the real size when the
+// part is fetched.
+long long decodedSizeOfPart(IMAPPart * part) {
+    long long octets = part->size();
+    if (part->encoding() != EncodingBase64) {
+        return octets;
+    }
+    long long chars = (octets / 78) * 76 + (std::min)(octets % 78, 76LL);
+    return chars * 3 / 4;
+}
+
+// Walks the MIME tree and collects its single parts. A message/rfc822 part is not descended into.
+void collectSingleParts(AbstractPart * part, vector<IMAPPart *> & singles) {
+    if (part->partType() == PartTypeSingle) {
+        singles.push_back((IMAPPart *) part);
+    } else if (part->partType() == PartTypeMessage) {
+        auto messagePart = (IMAPMessagePart *) part;
+        auto attachment = new IMAPPart();
+        attachment->autorelease();
+        attachment->setPartID(messagePart->partID());
+        attachment->setUniqueID(part->uniqueID());
+        attachment->setFilename(part->filename() ? part->filename() : MCSTR("Attached Message.eml"));
+        attachment->setMimeType(MCSTR("message/rfc822"));
+        attachment->setAttachment(true);
+        attachment->setEncoding(EncodingOther);
+        attachment->setSize(0);
+        singles.push_back(attachment);
+    } else if (part->partType() >= PartTypeMultipartMixed) {
+        Array * children = ((AbstractMultipart *) part)->parts();
+        for (unsigned int ii = 0; ii < children->count(); ii++) {
+            collectSingleParts((AbstractPart *) children->objectAtIndex(ii), singles);
+        }
+    }
+}
+
+string lowercased(String * value) {
+    string result = value == nullptr ? "" : value->UTF8Characters();
+    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) { return std::tolower(c); });
+    return result;
+}
+
+// A text/plain or text/html part that is the message's body rather than an attachment.
+bool isBodyTextPart(IMAPPart * part) {
+    if (part->isAttachment() || part->filename() != nullptr) {
+        return false;
+    }
+    string type = lowercased(part->mimeType());
+    return type == "text/plain" || type == "text/html";
+}
+
+// Rebuild the text-only tree without turning independent mixed parts into alternatives.
+string serializeBodyPart(AbstractPart * part, const map<AbstractPart *, string> & textParts) {
+    if (part->partType() < PartTypeMultipartMixed) {
+        auto text = textParts.find(part);
+        return text == textParts.end() ? "" : text->second;
+    }
+
+    auto children = static_cast<AbstractMultipart *>(part)->parts();
+    vector<string> bodies;
+    for (unsigned int i = 0; i < children->count(); ++i) {
+        auto body = serializeBodyPart(static_cast<AbstractPart *>(children->objectAtIndex(i)), textParts);
+        if (!body.empty()) {
+            bodies.push_back(std::move(body));
+        }
+    }
+    if (bodies.empty()) {
+        return "";
+    }
+    if (bodies.size() == 1) {
+        return bodies.front();
+    }
+
+    string boundary = "mailspring-body-parts";
+    while (std::any_of(bodies.begin(), bodies.end(), [&](const string & body) {
+        return body.find("--" + boundary) != string::npos;
+    })) {
+        boundary += "-";
+    }
+
+    string type = part->partType() == PartTypeMultipartAlternative
+        ? "multipart/alternative" : "multipart/mixed";
+    string mime = "Content-Type: " + type + "; boundary=\"" + boundary + "\"\r\n\r\n";
+    for (const auto & body : bodies) {
+        mime += "--" + boundary + "\r\n" + body + "\r\n";
+    }
+    return mime + "--" + boundary + "--\r\n";
+}
+
+bool isImagePart(IMAPPart * part) {
+    return lowercased(part->mimeType()).rfind("image/", 0) == 0;
+}
+
+bool isCalendarPart(IMAPPart * part) {
+    string name = lowercased(part->filename());
+    return lowercased(part->mimeType()) == "text/calendar" ||
+        (name.size() >= 4 && name.substr(name.size() - 4) == ".ics");
+}
+
+// The metadata of a part, as File needs it, without its payload.
+Attachment * attachmentForPart(IMAPPart * part) {
+    Attachment * attachment = new Attachment();
+    attachment->autorelease();
+    attachment->setPartID(part->partID());
+    attachment->setUniqueID(part->uniqueID());
+    attachment->setFilename(part->filename());
+    attachment->setMimeType(part->mimeType());
+    attachment->setContentID(part->contentID());
+    attachment->setInlineAttachment(part->isInlineAttachment());
+    return attachment;
+}
+
+} // namespace
+
+// Fetches the body text and the inline images a copy's body references. Ordinary attachments are
+// recorded from the MIME structure only, so their payloads never cross the wire.
+bool SyncWorker::storeBodyInParts(Message * message, const FetchableCopy & copy, ErrorCode * pError) {
+    string folderPath = copy.folder->path();
+    String path(AS_MCSTR(folderPath));
+    IMAPProgress progress;
+    IndexSet * uids = IndexSet::indexSetWithRange(RangeMake(copy.uid, 1));
+    // The same headers MailProcessor::storeRetrievedBody reads from a full fetch.
+    Array * headerNames = Array::array();
+    for (const char * name : {"List-Unsubscribe", "List-Unsubscribe-Post", "Importance", "X-Priority", "X-MSMail-Priority"}) {
+        headerNames->addObject(String::stringWithUTF8Characters(name));
+    }
+    Array * messages = session.fetchMessagesByUIDWithExtraHeaders(&path, (IMAPMessagesRequestKind)(IMAPMessagesRequestKindStructure | IMAPMessagesRequestKindExtraHeaders),
+                                                                  uids, &progress, headerNames, pError);
+    if (*pError != ErrorNone) {
+        return false;
+    }
+    if (messages == nullptr || messages->count() == 0) {
+        *pError = ErrorFetch;
+        return false;
+    }
+    IMAPMessage * imapMessage = (IMAPMessage *) messages->objectAtIndex(0);
+    if (imapMessage->mainPart() == nullptr) {
+        *pError = ErrorFetch;
+        return false;
+    }
+
+    auto fetchPart = [&](IMAPPart * part) -> Data * {
+        return session.fetchMessageAttachmentByUID(&path, copy.uid, part->partID(), part->encoding(), &progress, pError);
+    };
+
+    vector<IMAPPart *> singles;
+    collectSingleParts(imapMessage->mainPart(), singles);
+
+    map<AbstractPart *, string> textParts;
+    string renderedText;
+    for (IMAPPart * part : singles) {
+        if (!isBodyTextPart(part)) {
+            continue;
+        }
+        Data * data = fetchPart(part);
+        if (*pError != ErrorNone || data == nullptr) {
+            return false;
+        }
+        string bytes(data->bytes(), data->length());
+        string charset = part->charset() == nullptr ? "" : "; charset=" + string(part->charset()->UTF8Characters());
+        textParts.emplace(part, "Content-Type: " + lowercased(part->mimeType()) + charset +
+            "\r\nContent-Transfer-Encoding: 8bit\r\n\r\n" + bytes);
+        renderedText += bytes + "\r\n";
+    }
+    string textMIME = "MIME-Version: 1.0\r\n" + serializeBodyPart(imapMessage->mainPart(), textParts);
+    if (textParts.empty()) {
+        textMIME += "Content-Type: text/plain\r\n\r\n";
+    }
+
+    vector<PartialAttachment> attachments;
+    for (IMAPPart * part : singles) {
+        if (isBodyTextPart(part)) {
+            continue;
+        }
+        Attachment * attachment = attachmentForPart(part);
+        long long decodedSize = decodedSizeOfPart(part);
+        String * contentID = part->contentID() ? part->contentID() : part->filename();
+        bool referencedByBody = isImagePart(part) && contentID != nullptr &&
+            renderedText.find("cid:" + string(contentID->UTF8Characters())) != string::npos;
+        if (referencedByBody || isCalendarPart(part)) {
+            Data * data = fetchPart(part);
+            if (*pError != ErrorNone || data == nullptr) {
+                return false;
+            }
+            attachment->setData(data);
+            decodedSize = data->length();
+        }
+        attachments.push_back({attachment, decodedSize});
+    }
+
+    Data * textData = Data::dataWithBytes(textMIME.data(), (unsigned int) textMIME.size());
+    MessageParser * textParser = MessageParser::messageParserWithData(textData);
+    if (textParser == nullptr) {
+        logger->error("Could not parse the text parts of message \"{}\" ({} UID {})",
+                      message->subject(), folderPath, copy.uid);
+        return false;
+    }
+    processor->retrievedPartialMessageBody(message, textParser, imapMessage->header(), attachments);
+    return true;
+}
+
+namespace {
+
+// Sends one result per request id. Requests for the same file share a download, so each
+// client gets its own result even though only one transfer ran.
+void emitAttachmentResults(const vector<string> & requestIds, json fields) {
+    vector<json> items;
+    for (const auto & requestId : requestIds) {
+        json item = fields;
+        item["id"] = requestId;
+        items.push_back(item);
+    }
+    SharedDeltaStream()->emit(DeltaStreamItem("persist", "ProcessAttachmentResult", items), 0);
+}
+
+void failAttachmentRequests(const vector<string> & requestIds, const string & fileId, const char * errorKind,
+                            bool retryable, const string & message) {
+    emitAttachmentResults(requestIds, {
+        {"fileId", fileId},
+        {"status", "failed"},
+        {"errorKind", errorKind},
+        {"retryable", retryable},
+        {"message", message},
+    });
+}
+
+void completeAttachmentRequests(const vector<string> & requestIds, const string & fileId, const string & path) {
+    emitAttachmentResults(requestIds, {{"fileId", fileId}, {"status", "complete"}, {"path", path}});
+}
+
+// Bytes on disk at path, or -1 when nothing is there.
+long long sizeOnDisk(const string & path) {
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
+    if (!in.good()) {
+        return -1;
+    }
+    return static_cast<long long>(in.tellg());
+}
+
+// Reports download progress to the requesting clients, at most every 250ms, so a fast link does
+// not write one result line per network read.
+class AttachmentDownloadProgress : public IMAPProgressCallback {
+    vector<string> requestIds;
+    string fileId;
+    std::chrono::steady_clock::time_point lastEmit {};
+
+public:
+    AttachmentDownloadProgress(vector<string> requestIds, string fileId) :
+        requestIds(std::move(requestIds)), fileId(std::move(fileId)) {}
+
+    void bodyProgress(IMAPSession * session, unsigned int current, unsigned int maximum) override {
+        auto now = std::chrono::steady_clock::now();
+        if (current < maximum && now - lastEmit < std::chrono::milliseconds(250)) {
+            return;
+        }
+        lastEmit = now;
+        emitAttachmentResults(requestIds, {
+            {"fileId", fileId},
+            {"status", "progress"},
+            {"bytesReceived", current},
+            {"totalBytes", maximum},
+        });
+    }
+};
+
+} // namespace
+
+void SyncWorker::fetchQueuedAttachments() {
+    vector<AttachmentFetchRequest> requests;
+    {
+        std::unique_lock<std::mutex> lck(idleMtx);
+        requests.swap(idleAttachmentRequests);
+    }
+
+    map<string, vector<string>> requestIdsByFileId;
+    for (const auto & request : requests) {
+        requestIdsByFileId[request.fileId].push_back(request.requestId);
+    }
+
+    for (const auto & [fileId, requestIds] : requestIdsByFileId) {
+        try {
+            fetchAttachment(fileId, requestIds);
+        } catch (SyncException & ex) {
+            exceptions::logCurrentExceptionWithStackTrace();
+            failAttachmentRequests(requestIds, fileId, ex.isOffline() ? "connection" : "server-error",
+                                   ex.isRetryable(), ex.debuginfo);
+        } catch (...) {
+            exceptions::logCurrentExceptionWithStackTrace();
+            failAttachmentRequests(requestIds, fileId, "server-error", false,
+                                   "Mailspring could not download this attachment.");
+        }
+    }
+}
+
+// Downloads one attachment part into its file path. The bytes are written under a partial name
+// and moved into place only when complete, so a reader never sees a truncated attachment.
+void SyncWorker::fetchAttachment(const string & fileId, const vector<string> & requestIds) {
+    AttachmentCacheReadLock cacheLock;
+    // allocated mailcore objects freed when `pool` is removed from the stack
+    AutoreleasePool pool;
+
+    Query fileQuery = Query().equal("id", fileId);
+    auto file = store->find<File>(fileQuery);
+    if (file.get() == nullptr) {
+        failAttachmentRequests(requestIds, fileId, "not-found", false,
+                               "Mailspring has no record of this attachment.");
         return;
     }
+
+    string root = MailUtils::getEnvUTF8("CONFIG_DIR_PATH") + FS_PATH_SEP + "files";
+    string finalPath = MailUtils::pathForFile(root, file.get(), true);
+    if (finalPath.empty()) {
+        failAttachmentRequests(requestIds, fileId, "local-filesystem", false,
+                               "Mailspring could not create the folder for this attachment.");
+        return;
+    }
+    // A copy whose size differs from the attachment's is a truncated write: download it again
+    // rather than report it complete.
+    long long expectedSize = file->_data.count("size") && file->_data["size"].is_number()
+        ? file->_data["size"].get<long long>() : -1;
+    long long bytesOnDisk = sizeOnDisk(finalPath);
+    if (bytesOnDisk >= 0 && (expectedSize < 0 || bytesOnDisk == expectedSize)) {
+        completeAttachmentRequests(requestIds, fileId, finalPath);
+        return;
+    }
+
+    if (!file->_data["messageId"].is_string()) {
+        failAttachmentRequests(requestIds, fileId, "server-missing", false,
+                               "This attachment is not on the mail server.");
+        return;
+    }
+    Query messageQuery = Query().equal("id", file->_data["messageId"].get<string>());
+    auto message = store->find<Message>(messageQuery);
+    if (message.get() == nullptr) {
+        failAttachmentRequests(requestIds, fileId, "not-found", false,
+                               "The message this attachment belongs to is no longer synced.");
+        return;
+    }
+
+    if (session.isDisconnected()) {
+        ErrorCode connectErr = ErrorNone;
+        session.connectIfNeeded(&connectErr);
+        if (connectErr == ErrorNone) {
+            session.loginIfNeeded(&connectErr);
+        }
+        if (connectErr != ErrorNone) {
+            logger->error("Failed to connect for attachment fetch: {}", ErrorCodeToTypeMap[connectErr]);
+            failAttachmentRequests(requestIds, fileId, "connection", true,
+                                   "Mailspring could not reach the mail server.");
+            return;
+        }
+    }
+
+    Query inboxQuery = Query().equal("accountId", account->id()).equal("role", "inbox");
+    auto inbox = store->find<Folder>(inboxQuery);
+    auto copies = store->fetchableCopiesOfMessage(*message, inbox.get());
+    if (copies.empty()) {
+        failAttachmentRequests(requestIds, fileId, "server-missing", false,
+                               "No copy of this message is on the mail server.");
+        return;
+    }
+
+    string partID = file->partId();
+    string partialPath = MailUtils::partialPathForFile(finalPath);
+    for (const auto & copy : copies) {
+        ErrorCode err = ErrorNone;
+        Encoding encoding = attachmentTransferEncoding(copy, partID, &err);
+        if (err == ErrorNone) {
+            string folderPath = copy.folder->path();
+            String path(AS_MCSTR(folderPath));
+            String part(AS_MCSTR(partID));
+            String partialFile(AS_MCSTR(partialPath));
+            AttachmentDownloadProgress progress(requestIds, fileId);
+            session.fetchMessageAttachmentToFileByUID(&path, copy.uid, &part, encoding, &partialFile, &progress, &err);
+        }
+        if (err == ErrorNone && !MailUtils::publishFileAtomically(partialPath, finalPath)) {
+            err = ErrorFile;
+        }
+        if (err == ErrorNone) {
+            // A file fetched without its payload had only an estimated size; record the real one.
+            long long fetchedSize = sizeOnDisk(finalPath);
+            if (fetchedSize >= 0 && file->_data["size"] != fetchedSize) {
+                file->_data["size"] = fetchedSize;
+                store->save(file.get());
+            }
+            completeAttachmentRequests(requestIds, fileId, finalPath);
+            return;
+        }
+
+        std::error_code ignored;
+        std::filesystem::remove(std::filesystem::u8path(partialPath), ignored);
+        if (err == ErrorFetch || err == ErrorNonExistantFolder) {
+            // The copy was expunged since our last scan. Another copy may still hold the part.
+            logger->warn("Attachment {} missing from {} UID {}, trying the next copy", fileId, copy.folder->path(), copy.uid);
+            continue;
+        }
+        if (err == ErrorFile) {
+            failAttachmentRequests(requestIds, fileId, "local-filesystem", false,
+                                   "Mailspring could not write this attachment to disk.");
+        } else if (err == ErrorConnection) {
+            failAttachmentRequests(requestIds, fileId, "connection", true,
+                                   "Mailspring lost its connection to the mail server.");
+        } else {
+            logger->error("Attachment {} failed with {}", fileId, ErrorCodeToTypeMap[err]);
+            failAttachmentRequests(requestIds, fileId, "server-error", false,
+                                   "The mail server could not return this attachment.");
+        }
+        return;
+    }
+
+    failAttachmentRequests(requestIds, fileId, "server-missing", false,
+                           "The mail server no longer has this attachment.");
+}
+
+// The part's Content-Transfer-Encoding comes from BODYSTRUCTURE, which mailcore drops from the
+// parsed attachment. Fetching structure only reads the message; no flags change.
+Encoding SyncWorker::attachmentTransferEncoding(const FetchableCopy & copy, const string & partID, ErrorCode * pError) {
+    string folderPath = copy.folder->path();
+    String path(AS_MCSTR(folderPath));
+    IMAPProgress progress;
+    IndexSet * uids = IndexSet::indexSetWithRange(RangeMake(copy.uid, 1));
+    Array * messages = session.fetchMessagesByUID(&path, IMAPMessagesRequestKindStructure, uids, &progress, pError);
+    if (*pError != ErrorNone) {
+        return EncodingOther;
+    }
+    if (messages == nullptr || messages->count() == 0) {
+        *pError = ErrorFetch;
+        return EncodingOther;
+    }
+
+    IMAPMessage * imapMessage = (IMAPMessage *) messages->objectAtIndex(0);
+    String part(AS_MCSTR(partID));
+    AbstractPart * abstractPart = imapMessage->partForPartID(&part);
+    if (abstractPart != nullptr && abstractPart->partType() == PartTypeMessage) {
+        return EncodingOther;
+    }
+    if (abstractPart == nullptr || abstractPart->partType() != PartTypeSingle) {
+        *pError = ErrorFetch;
+        return EncodingOther;
+    }
+    return ((IMAPPart *) abstractPart)->encoding();
 }

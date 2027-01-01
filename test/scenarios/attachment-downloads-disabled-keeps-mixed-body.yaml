@@ -1,0 +1,26 @@
+name: attachment-downloads-disabled-keeps-mixed-body
+description: Keep both text parts of a mixed body while skipping ordinary attachment bytes.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120
+      body: "First paragraph\r\n--mailspring-body-parts\r\nSecond paragraph"
+      footer: "Mailing list footer"
+      attachment: [report.txt, "Attachment payload"]
+attachment_downloads: manual
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+expect:
+  attachment_files:
+    messages: {mailbox: INBOX, uids: [1]}
+    bodyContains: ["First paragraph", "Second paragraph", "Mailing list footer"]
+    files:
+      report.txt: {onDisk: false}
+  running: true

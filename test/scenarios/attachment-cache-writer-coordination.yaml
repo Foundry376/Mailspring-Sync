@@ -1,0 +1,28 @@
+name: attachment-cache-writer-coordination
+source: attachment cache cross-process exclusion regression
+servers: [{fake: dovecot}, {fake: plain}]
+attachment_downloads: manual
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120
+      attachment: [report.txt, "Protected bytes.\n"]
+steps:
+  - wait: quiescent
+  - client.cache_delete_lock: {}
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: 'Fetching body for message', timeout: 30}
+  - wait: {log: 'UID FETCH 1 BODY\.PEEK\[1\]', timeout: 30}
+  - assert:
+      attachment_files:
+        messages: {mailbox: INBOX, uids: [1]}
+        bodyStored: false
+  - client.cache_delete_unlock: {}
+  - wait: {quiescent: true}
+expect:
+  attachment_files:
+    messages: {mailbox: INBOX, uids: [1]}
+    files:
+      report.txt: {onDisk: false}
+  running: true

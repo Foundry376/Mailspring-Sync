@@ -805,6 +805,7 @@ void TaskProcessor::performLocal(Task * task) {
             performLocalChangeOnMessages(task, _applyLabels);
         
         } else if (cname == "SyncbackDraftTask") {
+            AttachmentCacheReadLock cacheLock;
             performLocalSaveDraft(task);
             
         } else if (cname == "DestroyDraftTask") {

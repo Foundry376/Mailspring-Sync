@@ -42,6 +42,21 @@ enum class UnplacedMessages {
 // Runs first inside each chunk's transaction and returns the ids to refresh.
 typedef std::function<vector<string>(const vector<string> & chunk)> RefreshChunkStep;
 
+// The body as the client stores it: the representation the reader shows, and the plain text that
+// search and snippets are built from.
+struct RenderedBody {
+    string representation;
+    String * text = nullptr;
+    bool plaintext = false;
+};
+
+// An attachment of a body fetched in parts. decodedSize is the size recorded for the file; data
+// is nullptr for a metadata-only record whose bytes were not fetched.
+struct PartialAttachment {
+    Attachment * attachment;
+    long long decodedSize;
+};
+
 class MailProcessor {
     MailStore * store;
     shared_ptr<Account> account;
@@ -57,7 +72,10 @@ public:
     shared_ptr<Message> insertMessage(IMAPMessage * mMsg, Folder & folder, time_t syncDataTimestamp);
     shared_ptr<Message> updateMessage(const string & messageId, IMAPMessage * remote, Folder & folder, time_t syncDataTimestamp);
     void retrievedMessageBody(Message * message, MessageParser * parser);
+    void retrievedPartialMessageBody(Message * message, MessageParser * textParser, MessageHeader * header,
+                                     const vector<PartialAttachment> & attachments);
     bool retrievedFileData(File * file, Data * data);
+    void storeRetrievedBody(Message * message, const RenderedBody & body, vector<File> & files, MessageHeader * header);
 
     // Placement bookkeeping for copies the server no longer reports.
     void deleteVanishedPlacements(Folder & folder, const vector<uint32_t> & uids);

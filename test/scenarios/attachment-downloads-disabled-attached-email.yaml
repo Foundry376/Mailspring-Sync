@@ -1,0 +1,28 @@
+name: attachment-downloads-disabled-attached-email
+source: attachment cache safety review
+servers: [{fake: dovecot}, {fake: plain}]
+attachment_downloads: manual
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120
+      attached_message: "From: alice@example.test\r\nTo: test@example.test\r\nSubject: Nested message\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nNested private content.\r\n"
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+  - client.attachment_fetch: {messages: {mailbox: INBOX, uids: [1]}, filename: forwarded.eml}
+    as: attached
+  - wait: {attachment: attached, timeout: 60}
+  - wait: {log: 'UID FETCH 1 BODY\.PEEK\[2\]', timeout: 30}
+expect:
+  attachment_results:
+    attached:
+      status: complete
+      contents: "From: alice@example.test\r\nTo: test@example.test\r\nSubject: Nested message\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nNested private content.\r\n"
+      partials: false
+  log_absent: ['UID FETCH 1 BODY\.PEEK\[2\.1\]']
+  log_present: ['UID FETCH 1 BODY\.PEEK\[2\]']
+  running: true

@@ -1,0 +1,23 @@
+name: attachment-fetch-cached-file-skips-server
+description: >
+  The attachment is already on disk, so an explicit request completes at once from the local copy
+  and asks the server for no attachment bytes.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      attachment: [report.txt, "Already here.\n"]
+steps:
+  - wait: quiescent
+  - client.attachment_fetch: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt}
+    as: report
+  - wait: {attachment: report, timeout: 60}
+  - wait: {seconds: 2}
+expect:
+  attachment_results:
+    report: {status: complete, contents: "Already here.\n", partials: false}
+  log_count: {"UID FETCH .*BODY\\.PEEK\\[2\\]": 0}
+  running: true

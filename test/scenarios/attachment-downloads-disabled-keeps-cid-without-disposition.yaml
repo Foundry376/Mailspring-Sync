@@ -1,0 +1,31 @@
+name: attachment-downloads-disabled-keeps-cid-without-disposition
+description: >
+  With automatic attachment downloads off, a cid:-referenced image without a Content-Disposition
+  header is still downloaded with the body and keeps its contentId so it renders inline.
+source: manual attachment downloads (cid inline image without Content-Disposition)
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120
+      inline_image: [logo@harness.test, logo.png, "\x89PNG-harness-logo-bytes", false]
+      attachment: [report.txt, "Quarterly numbers, straight from the server.\n"]
+attachment_downloads: manual
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+expect:
+  log_present: ["UID FETCH 1 BODY\\.PEEK\\[1\\.2\\]"]
+  log_absent: ["UID FETCH 1 BODY\\.PEEK\\[2\\]", "UID FETCH 1 BODY\\.PEEK\\[\\]"]
+  attachment_files:
+    messages: {mailbox: INBOX, uids: [1]}
+    bodyContains: "cid:logo@harness.test"
+    files:
+      logo.png: {contentId: logo@harness.test, onDisk: true}
+      report.txt: {size: 45, onDisk: false}
+  running: true

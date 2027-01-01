@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <filesystem>
 #include <optional>
 #include <thread>
 
@@ -402,61 +403,72 @@ std::string classifyXPriority(const std::string & raw) {
 
 } // namespace
 
-void MailProcessor::retrievedMessageBody(Message * message, MessageParser * parser) {
-    CleanHTMLBodyRendererTemplateCallback * htmlCallback = new CleanHTMLBodyRendererTemplateCallback();
-    const char * bodyRepresentation;
-    bool bodyIsPlaintext;
-    
-    Array * partAttachments = Array::array();
-    Array * htmlInlineAttachments = Array::array();
+namespace {
 
-    // Note - exposed this lower level API manually so that we can avoid running this renderer three
-    // times to retrieve attachments, relatedAttachments, message HTML separately. The code seems to build
-    // and discard things you don't ask for.
+// Renders the body the reader shows. Attachments the renderer finds are added to the arrays.
+bool renderBody(MessageParser * parser, RenderedBody & body, Array * partAttachments, Array * htmlInlineAttachments) {
+    CleanHTMLBodyRendererTemplateCallback * htmlCallback = new CleanHTMLBodyRendererTemplateCallback();
     String * html = parser->htmlRenderingAndAttachments(htmlCallback, partAttachments, htmlInlineAttachments);
     if (html == NULL) {
-        logger->warn("Failed to render message body for message {}: parser returned null", message->id());
         MC_SAFE_RELEASE(htmlCallback);
-        return;
+        return false;
     }
-    String * text = html;
-
     if (html->hasPrefix(MCSTR("PLAINTEXT:"))) {
-        text = html->substringFromIndex(10);
-        bodyRepresentation = text->UTF8Characters();
-        bodyIsPlaintext = true;
+        body.text = html->substringFromIndex(10);
+        body.representation = body.text->UTF8Characters();
+        body.plaintext = true;
     } else {
         String * flattenedHTML = html->flattenHTML();
-        if (flattenedHTML != NULL) {
-            text = flattenedHTML->stripWhitespace();
-        } else {
-            // flattenHTML failed, use empty string to avoid crash
-            text = MCSTR("");
-        }
-        bodyRepresentation = html->UTF8Characters();
-        bodyIsPlaintext = false;
+        // flattenHTML failed, use empty string to avoid crash
+        body.text = flattenedHTML != NULL ? flattenedHTML->stripWhitespace() : MCSTR("");
+        body.representation = html->UTF8Characters();
+        body.plaintext = false;
     }
     MC_SAFE_RELEASE(htmlCallback);
+    return true;
+}
 
+// Promotes a part with a content ID to inline when the HTML references cid:<contentID> even
+// though the MIME omitted Content-Disposition: inline.
+void promoteReferencedInlineAttachment(Attachment * a, const string & bodyRepresentation) {
+    if (a->contentID() && a->isInlineAttachment() == false) {
+        if (bodyRepresentation.find(MCSTR("cid:")->stringByAppendingString(a->contentID())->UTF8Characters()) != string::npos) {
+            a->setInlineAttachment(true);
+        }
+    }
+}
+
+// Gives a file the content id the body references it by when the MIME did not declare one.
+void adoptReferencedContentId(File & file, const string & bodyRepresentation) {
+    if (file.contentId().is_null() && bodyRepresentation.find("cid:" + file.filename()) != string::npos) {
+        file.setContentId(file.filename());
+    }
+}
+
+} // namespace
+
+void MailProcessor::retrievedMessageBody(Message * message, MessageParser * parser) {
+    Array * partAttachments = Array::array();
+    Array * htmlInlineAttachments = Array::array();
+    RenderedBody body;
+    if (!renderBody(parser, body, partAttachments, htmlInlineAttachments)) {
+        logger->warn("Failed to render message body for message {}: parser returned null", message->id());
+        return;
+    }
+
+    AttachmentCacheReadLock cacheLock;
     // build file containers for the attachments and write them to disk
     Array attachments = Array();
     attachments.addObjectsFromArray(partAttachments);
     attachments.addObjectsFromArray(htmlInlineAttachments);
-    
+
     vector<File> files;
     for (int ii = 0; ii < attachments.count(); ii ++) {
         Attachment * a = (Attachment *)attachments.objectAtIndex(ii);
-        if (a->contentID() && a->isInlineAttachment() == false) {
-            // This is suspicious - the item has a content ID but we don't think it's an attachment?
-            // Look in the content of the message for "cid:XXX". If we find it, the MIME was missing
-            // the Content-Disposition but the client should render it inline.
-            if (html->locationOfString(MCSTR("cid:")->stringByAppendingString(a->contentID())) != -1) {
-                a->setInlineAttachment(true);
-            }
-        }
-        
-        File f = File(message, a);
-        
+        promoteReferencedInlineAttachment(a, body.representation);
+
+        File f = File(message, a, a->data()->length());
+
         bool duplicate = false;
         for (auto & other : files) {
             if (other.partId() == string(a->partID()->UTF8Characters())) {
@@ -465,13 +477,11 @@ void MailProcessor::retrievedMessageBody(Message * message, MessageParser * pars
                 break;
             }
         }
-        
+
         // Sometimes the HTML will reference "cid:filename.png@123123garbage" and the file will
         // not have a contentId. The client does not support this, so if cid:filename.png appears
         // in the body we manually make it the contentId
-        if (f.contentId().is_null() && strstr(bodyRepresentation, ("cid:" + f.filename()).c_str()) != nullptr) {
-            f.setContentId(f.filename());
-        }
+        adoptReferencedContentId(f, body.representation);
 
         if (!duplicate) {
             if (!retrievedFileData(&f, a->data())) {
@@ -480,106 +490,140 @@ void MailProcessor::retrievedMessageBody(Message * message, MessageParser * pars
             files.push_back(f);
         }
     }
-    
-    // enter transaction
-    {
-        MailStoreTransaction transaction{store, "retrievedMessageBody"};
 
-        // The caller's object predates the body fetch - up to 30 fetches, on the other
-        // worker's schedule - and the message's placements or flags may have changed since.
-        // Saving it would write that stale folders snapshot and unread state over the row,
-        // and no scan repairs the snapshot: scans compare MessageFolder against the server.
-        auto fresh = store->find<Message>(Query().equal("id", message->id()));
-        if (fresh == nullptr) {
-            logger->info("Message {} was removed while its body was fetched, discarding the body.", message->id());
-            return;
-        }
-        message = fresh.get();
-        
-        // write body to the MessageBodies table
-        SQLite::Statement insert(store->db(), "REPLACE INTO MessageBody (id, value, fetchedAt) VALUES (?, ?, datetime('now'))");
-        insert.bind(1, message->id());
-        insert.bind(2, bodyRepresentation);
-        insert.exec();
-        
-        // write files to the files table
-        
-        // try to save the files to the database. We don't care about failures here -
-        // it's possible the files are already there if we're re-fetching this message
-        // for some reason and we haven't loaded the existing ones.
-        for (auto & file : files) {
-            try {
-                store->save(&file);
-            } catch (SQLite::Exception &) {
-                logger->warn("Unable to insert file ID {} - it must already exist.", file.id());
-            }
-        }
-        
-        // append the body text to the thread's FTS5 search index
-        auto thread = store->find<Thread>(Query().equal("id", message->threadId()));
-        if (thread.get() != nullptr) {
-            appendToThreadSearchContent(thread.get(), nullptr, text);
-        }
-
-        // write the message snippet. This also gives us the database trigger!
-        message->setSnippet(text->substringToIndex(400)->UTF8Characters());
-        message->setPlaintext(bodyIsPlaintext);
-        message->setBodyForDispatch(bodyRepresentation);
-        message->markBodyStored();
-        message->setFiles(files);
-
-        // extract additional headers from the full message that weren't available
-        // during initial sync (which only fetches IMAP ENVELOPE)
-        MessageHeader * msgHeader = parser->header();
-        if (msgHeader != nullptr) {
-            String * listUnsub = msgHeader->extraHeaderValueForName(MCSTR("List-Unsubscribe"));
-            String * listUnsubPost = msgHeader->extraHeaderValueForName(MCSTR("List-Unsubscribe-Post"));
-
-            if (listUnsub != nullptr) {
-                message->_data["hListUnsub"] = listUnsub->UTF8Characters();
-            }
-            if (listUnsubPost != nullptr) {
-                message->_data["hListUnsubPost"] = listUnsubPost->UTF8Characters();
-            }
-
-            // Resolve message importance to a canonical "high" / "low" / "normal".
-            // Precedence: Importance > X-Priority > X-MSMail-Priority. The Importance
-            // header is authoritative when present — if its value is unrecognized we
-            // stop the chain rather than fall through to lower-precedence headers
-            // that might contradict an explicitly-set Importance.
-            string importance;
-            if (String * h = msgHeader->extraHeaderValueForName(MCSTR("Importance"))) {
-                importance = classifyImportanceText(h->UTF8Characters());
-            } else {
-                if (String * h = msgHeader->extraHeaderValueForName(MCSTR("X-Priority"))) {
-                    importance = classifyXPriority(h->UTF8Characters());
-                }
-                if (importance.empty()) {
-                    if (String * h = msgHeader->extraHeaderValueForName(MCSTR("X-MSMail-Priority"))) {
-                        importance = classifyImportanceText(h->UTF8Characters());
-                    }
-                }
-            }
-            if (!importance.empty()) {
-                message->_data["hImportance"] = importance;
-            }
-        }
-
-        store->save(message);
-        
-        transaction.commit();
-    }
+    storeRetrievedBody(message, body, files, parser->header());
 }
 
+// Stores a body fetched in parts. Its attachments are the ones the message's MIME lists; only
+// those with data are written, and metadata-only ones are recorded for a later explicit fetch.
+void MailProcessor::retrievedPartialMessageBody(Message * message, MessageParser * textParser, MessageHeader * header,
+                                                const vector<PartialAttachment> & attachments) {
+    RenderedBody body;
+    if (!renderBody(textParser, body, Array::array(), Array::array())) {
+        logger->warn("Failed to render partial message body for message {}: parser returned null", message->id());
+        return;
+    }
+
+    AttachmentCacheReadLock cacheLock;
+    vector<File> files;
+    for (const auto & part : attachments) {
+        promoteReferencedInlineAttachment(part.attachment, body.representation);
+        File f = File(message, part.attachment, part.decodedSize);
+        adoptReferencedContentId(f, body.representation);
+        if (part.attachment->data() != nullptr && !retrievedFileData(&f, part.attachment->data())) {
+            logger->info("Could not save file data!");
+        }
+        files.push_back(f);
+    }
+
+    storeRetrievedBody(message, body, files, header);
+}
+
+void MailProcessor::storeRetrievedBody(Message * message, const RenderedBody & body, vector<File> & files, MessageHeader * header) {
+    MailStoreTransaction transaction{store, "retrievedMessageBody"};
+
+    // The caller's object predates the body fetch - up to 30 fetches, on the other
+    // worker's schedule - and the message's placements or flags may have changed since.
+    // Saving it would write that stale folders snapshot and unread state over the row,
+    // and no scan repairs the snapshot: scans compare MessageFolder against the server.
+    auto fresh = store->find<Message>(Query().equal("id", message->id()));
+    if (fresh == nullptr) {
+        logger->info("Message {} was removed while its body was fetched, discarding the body.", message->id());
+        return;
+    }
+    message = fresh.get();
+
+    // write body to the MessageBodies table
+    SQLite::Statement insert(store->db(), "REPLACE INTO MessageBody (id, value, fetchedAt) VALUES (?, ?, datetime('now'))");
+    insert.bind(1, message->id());
+    insert.bind(2, body.representation);
+    insert.exec();
+
+    // write files to the files table
+
+    // try to save the files to the database. We don't care about failures here -
+    // it's possible the files are already there if we're re-fetching this message
+    // for some reason and we haven't loaded the existing ones.
+    for (auto & file : files) {
+        try {
+            store->save(&file);
+        } catch (SQLite::Exception &) {
+            logger->warn("Unable to insert file ID {} - it must already exist.", file.id());
+        }
+    }
+
+    // append the body text to the thread's FTS5 search index
+    auto thread = store->find<Thread>(Query().equal("id", message->threadId()));
+    if (thread.get() != nullptr) {
+        appendToThreadSearchContent(thread.get(), nullptr, body.text);
+    }
+
+    // write the message snippet. This also gives us the database trigger!
+    message->setSnippet(body.text->substringToIndex(400)->UTF8Characters());
+    message->setPlaintext(body.plaintext);
+    message->setBodyForDispatch(body.representation.c_str());
+    message->markBodyStored();
+    message->setFiles(files);
+
+    // extract additional headers from the full message that weren't available
+    // during initial sync (which only fetches IMAP ENVELOPE)
+    if (header != nullptr) {
+        String * listUnsub = header->extraHeaderValueForName(MCSTR("List-Unsubscribe"));
+        String * listUnsubPost = header->extraHeaderValueForName(MCSTR("List-Unsubscribe-Post"));
+
+        if (listUnsub != nullptr) {
+            message->_data["hListUnsub"] = listUnsub->UTF8Characters();
+        }
+        if (listUnsubPost != nullptr) {
+            message->_data["hListUnsubPost"] = listUnsubPost->UTF8Characters();
+        }
+
+        // Resolve message importance to a canonical "high" / "low" / "normal".
+        // Precedence: Importance > X-Priority > X-MSMail-Priority. The Importance
+        // header is authoritative when present — if its value is unrecognized we
+        // stop the chain rather than fall through to lower-precedence headers
+        // that might contradict an explicitly-set Importance.
+        string importance;
+        if (String * h = header->extraHeaderValueForName(MCSTR("Importance"))) {
+            importance = classifyImportanceText(h->UTF8Characters());
+        } else {
+            if (String * h = header->extraHeaderValueForName(MCSTR("X-Priority"))) {
+                importance = classifyXPriority(h->UTF8Characters());
+            }
+            if (importance.empty()) {
+                if (String * h = header->extraHeaderValueForName(MCSTR("X-MSMail-Priority"))) {
+                    importance = classifyImportanceText(h->UTF8Characters());
+                }
+            }
+        }
+        if (!importance.empty()) {
+            message->_data["hImportance"] = importance;
+        }
+    }
+
+    store->save(message);
+
+    transaction.commit();
+}
 
 bool MailProcessor::retrievedFileData(File * file, Data * data) {
     string path = MailUtils::pathForFile(MailUtils::filesRootPath(), file, true);
+    if (path.empty()) {
+        return false;
+    }
+    string partialPath = MailUtils::partialPathForFile(path);
 #ifdef _MSC_VER
     wstring_convert<codecvt_utf8<wchar_t>, wchar_t> convert;
-    return (data->writeToFile(AS_WIDE_MCSTR(convert.from_bytes(path))) == ErrorNone);
+    bool written = (data->writeToFile(AS_WIDE_MCSTR(convert.from_bytes(partialPath))) == ErrorNone);
 #else
-    return (data->writeToFile(AS_MCSTR(path)) == ErrorNone);
+    bool written = (data->writeToFile(AS_MCSTR(partialPath)) == ErrorNone);
 #endif
+    if (!written || !MailUtils::publishFileAtomically(partialPath, path)) {
+        std::error_code ignored;
+        std::filesystem::remove(std::filesystem::u8path(partialPath), ignored);
+        return false;
+    }
+    return true;
 }
 
 void MailProcessor::deleteVanishedPlacements(Folder & folder, const vector<uint32_t> & uids)

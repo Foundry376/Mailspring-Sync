@@ -1,0 +1,23 @@
+name: attachment-fetch-restores-missing-file
+description: >
+  The body is cached, so the engine has the attachment's File row, but its bytes are gone from
+  disk. An explicit attachment request downloads that MIME part and publishes the file complete,
+  with no partial download left beside it.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      attachment: [report.txt, "Quarterly numbers, straight from the server.\n"]
+steps:
+  - wait: quiescent
+  - client.delete_attachment_file: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt}
+  - client.attachment_fetch: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt}
+    as: report
+  - wait: {attachment: report, timeout: 60}
+expect:
+  attachment_results:
+    report: {status: complete, contents: "Quarterly numbers, straight from the server.\n", partials: false}
+  running: true

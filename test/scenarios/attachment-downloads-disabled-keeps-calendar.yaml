@@ -1,0 +1,22 @@
+name: attachment-downloads-disabled-keeps-calendar
+description: Calendar invitations remain available in manual download mode without fetching ordinary payloads.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120
+      calendar: true
+      attachment: [report.txt, "Ordinary attachment stays on the server.\n"]
+attachment_downloads: manual
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+expect:
+  log_present: ["UID FETCH 1 BODY\\.PEEK\\[2\\]"]
+  log_absent: ["UID FETCH 1 BODY\\.PEEK\\[3\\]", "UID FETCH 1 BODY\\.PEEK\\[\\]"]
+  running: true

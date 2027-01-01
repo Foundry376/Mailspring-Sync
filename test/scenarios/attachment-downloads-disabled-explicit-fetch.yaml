@@ -1,0 +1,33 @@
+name: attachment-downloads-disabled-explicit-fetch
+description: >
+  With automatic attachment downloads off, an ordinary attachment whose body was fetched without its
+  payload is downloaded when the client asks for it. The estimated size recorded at body time is
+  replaced by the real size.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      age_days: 120
+      attachment: [report.txt, "Quarterly numbers, straight from the server.\n"]
+attachment_downloads: manual
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1]}}
+  - wait: {log: "Fetching body for message", timeout: 30}
+  - wait: {quiescent: true}
+  - client.attachment_fetch: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt}
+    as: report
+  - wait: {attachment: report, timeout: 60}
+  - wait: {log: "UID FETCH 1 BODY\\.PEEK\\[2\\]", timeout: 30}
+expect:
+  log_present: ["UID FETCH 1 BODY\\.PEEK\\[2\\]"]
+  attachment_results:
+    report: {status: complete, contents: "Quarterly numbers, straight from the server.\n", partials: false}
+  attachment_files:
+    messages: {mailbox: INBOX, uids: [1]}
+    files:
+      report.txt: {size: 45, onDisk: true}
+  running: true

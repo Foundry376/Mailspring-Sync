@@ -20,7 +20,7 @@ using namespace mailcore;
 
 string File::TABLE_NAME = "File";
 
-File::File(Message * msg, Attachment * a) :
+File::File(Message * msg, Attachment * a, long long decodedSize) :
     MailModel(MailUtils::idForFile(msg, a), msg->accountId(), 0)
 {
     _data["messageId"] = msg->id();
@@ -65,7 +65,7 @@ File::File(Message * msg, Attachment * a) :
     }
     
     _data["filename"] = name;
-    _data["size"] = a->data()->length();
+    _data["size"] = decodedSize;
 }
 
 File::File(json json) : MailModel(json) {

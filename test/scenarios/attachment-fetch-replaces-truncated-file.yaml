@@ -1,0 +1,24 @@
+name: attachment-fetch-replaces-truncated-file
+description: >
+  A copy cut short on disk (an interrupted write from before downloads were atomic) is not
+  reported complete. The explicit request downloads the part again and replaces the copy with the
+  full attachment.
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+mailboxes:
+  INBOX:
+    messages:
+      count: 1
+      attachment: [report.txt, "The whole attachment, not the truncated copy.\n"]
+steps:
+  - wait: quiescent
+  - client.replace_attachment_file: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt, contents: "The wh"}
+  - client.attachment_fetch: {messages: {mailbox: INBOX, uids: [1]}, filename: report.txt}
+    as: report
+  - wait: {attachment: report, timeout: 60}
+  - wait: {log: "UID FETCH 1 BODY\\.PEEK\\[2\\]", timeout: 30}
+expect:
+  attachment_results:
+    report: {status: complete, contents: "The whole attachment, not the truncated copy.\n", partials: false}
+  running: true

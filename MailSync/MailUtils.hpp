@@ -31,6 +31,13 @@ using namespace nlohmann;
 using namespace std;
 using namespace mailcore;
 
+// SQLite's rollback-journal locks coordinate all sync processes with local cache eviction.
+// Readers can download concurrently; the Electron deleter takes an exclusive transaction.
+class AttachmentCacheReadLock {
+    SQLite::Database database;
+public:
+    AttachmentCacheReadLock();
+};
 
 class MailUtils {
 
@@ -63,6 +70,13 @@ public:
     static string filesRootPath();
     static string directoryForFile(string root, string fileId);
     static string pathForFile(string root, File * file, bool create);
+
+    // Where a download of finalPath is written until it is complete. The name starts with a dot
+    // so a reader that takes the lone file in an attachment directory as the attachment skips it.
+    static string partialPathForFile(const string & finalPath);
+    // Moves a completely written file to finalPath, replacing any old copy. Readers see the old
+    // file or the new one, never a prefix of the new one.
+    static bool publishFileAtomically(const string & partialPath, const string & finalPath);
 
     static string namespacePrefixOrBlank(IMAPSession * session);
 

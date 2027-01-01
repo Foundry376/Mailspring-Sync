@@ -32,7 +32,9 @@ class File : public MailModel {
 public:
     static string TABLE_NAME;
 
-    File(Message * msg, Attachment * a);
+    // decodedSize is the part's decoded octet count: the bytes length when the part was fetched,
+    // or the BODYSTRUCTURE estimate when it was not (see SyncWorker::decodedSizeOfPart).
+    File(Message * msg, Attachment * a, long long decodedSize);
     File(json json);
     File(SQLite::Statement & query);
   
