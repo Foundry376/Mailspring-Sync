@@ -83,6 +83,7 @@ records outcomes for one binary and diffs two recordings (see
 | proton-all-mail-duplicates | #137 `\All` skip | fake, dovecot | xfail: busy never clears |
 | gateway-duplicate-list-entries | #139 duplicate LIST lines | fake | pass |
 | netease-coremail-id-before-select | #121 ID before SELECT; STATUS without UIDNEXT | fake | pass (Coremail detected by greeting) |
+| envelope-nil-without-space | forum 14804: `NIL((` missing space before address list in ENVELOPE (o2.pl / wp.pl) | fake (o2-pl) | pass |
 | uidvalidity-change | UIDVALIDITY remap | fake ×2, dovecot | fake pass; dovecot xfail: segfault |
 | two-folders-identical-messages | #140 non-converging gap scan must settle | fake, dovecot | XPASS since placements; xfail marker to remove |
 | client-task-move | ChangeFolder / Starred / Unread tasks | fake ×2, dovecot | pass |

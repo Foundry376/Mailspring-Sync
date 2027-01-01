@@ -4648,6 +4648,19 @@ static int mailimap_envelope_parse(mailstream * fd, MMAPString * buffer, struct 
   return r;
 }
 
+/* Servers such as o2.pl / wp.pl omit SP before an address list after NIL in
+   ENVELOPE, e.g. `("<date>" NIL(("name" NIL "user" "host")) ...)`
+   (community.getmailspring.com/t/14804). */
+static int mailimap_envelope_space_before_list_parse(mailstream * fd, MMAPString * buffer,
+                                                     size_t * indx)
+{
+  int r = mailimap_space_parse(fd, buffer, indx);
+  if (r == MAILIMAP_ERROR_PARSE && *indx < buffer->len && buffer->str[*indx] == '(') {
+    return MAILIMAP_NO_ERROR;
+  }
+  return r;
+}
+
 static int mailimap_envelope_parse_full(mailstream * fd, MMAPString * buffer, struct mailimap_parser_context * parser_ctx,
                                         size_t * indx,
                                         struct mailimap_envelope ** result,
@@ -4708,7 +4721,7 @@ static int mailimap_envelope_parse_full(mailstream * fd, MMAPString * buffer, st
     goto date;
   }
 
-  r = mailimap_space_parse(fd, buffer, &cur_token);
+  r = mailimap_envelope_space_before_list_parse(fd, buffer, &cur_token);
   if (r != MAILIMAP_NO_ERROR) {
     res = r;
     goto subject;
@@ -4721,7 +4734,7 @@ static int mailimap_envelope_parse_full(mailstream * fd, MMAPString * buffer, st
     goto subject;
   }
 
-  r = mailimap_space_parse(fd, buffer, &cur_token);
+  r = mailimap_envelope_space_before_list_parse(fd, buffer, &cur_token);
   if (r != MAILIMAP_NO_ERROR) {
     res = r;
     goto from;
@@ -4734,7 +4747,7 @@ static int mailimap_envelope_parse_full(mailstream * fd, MMAPString * buffer, st
     goto from;
   }
 
-  r = mailimap_space_parse(fd, buffer, &cur_token);
+  r = mailimap_envelope_space_before_list_parse(fd, buffer, &cur_token);
   if (r != MAILIMAP_NO_ERROR) {
     res = r;
     goto sender;
@@ -4747,7 +4760,7 @@ static int mailimap_envelope_parse_full(mailstream * fd, MMAPString * buffer, st
     goto sender;
   }
 
-  r = mailimap_space_parse(fd, buffer, &cur_token);
+  r = mailimap_envelope_space_before_list_parse(fd, buffer, &cur_token);
   if (r != MAILIMAP_NO_ERROR) {
     res = r;
     goto reply_to;
@@ -4760,7 +4773,7 @@ static int mailimap_envelope_parse_full(mailstream * fd, MMAPString * buffer, st
     goto reply_to;
   }
 
-  r = mailimap_space_parse(fd, buffer, &cur_token);
+  r = mailimap_envelope_space_before_list_parse(fd, buffer, &cur_token);
   if (r != MAILIMAP_NO_ERROR) {
     res = r;
     goto to;
@@ -4773,7 +4786,7 @@ static int mailimap_envelope_parse_full(mailstream * fd, MMAPString * buffer, st
     goto to;
   }
 
-  r = mailimap_space_parse(fd, buffer, &cur_token);
+  r = mailimap_envelope_space_before_list_parse(fd, buffer, &cur_token);
   if (r != MAILIMAP_NO_ERROR) {
     res = r;
     goto cc;
@@ -4911,7 +4924,7 @@ static int mailimap_envelope_parse_workaround_qq_mail(mailstream * fd, MMAPStrin
     goto date;
   }
 
-  r = mailimap_space_parse(fd, buffer, &cur_token);
+  r = mailimap_envelope_space_before_list_parse(fd, buffer, &cur_token);
   if (r != MAILIMAP_NO_ERROR) {
     res = r;
     goto subject;
@@ -4957,7 +4970,7 @@ static int mailimap_envelope_parse_workaround_qq_mail(mailstream * fd, MMAPStrin
   while (1) {
     clist * list;
 
-    r = mailimap_space_parse(fd, buffer, &cur_token);
+    r = mailimap_envelope_space_before_list_parse(fd, buffer, &cur_token);
     if (r == MAILIMAP_ERROR_PARSE) {
       break;
     }

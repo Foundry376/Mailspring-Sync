@@ -389,3 +389,18 @@ hmailserver = _register(Personality(
     list_special_use=False,
     quirks={"status-uidnext-zero": "STATUS answers UIDNEXT 0 (Geary imap-status-data.vala)"},
 ))
+
+o2_pl = _register(Personality(
+    name="o2-pl",
+    description="o2.pl / wp.pl (Grupa Wirtualna Polska): ENVELOPE omits the space between a NIL "
+                "field and a following '(' address list, e.g. `(\"<date>\" NIL((\"name\" NIL "
+                "\"user\" \"example.com\")) ...)` on a message without a Subject header. "
+                "NEEDS-RECORDING for the exact greeting and capability string.",
+    source="community.getmailspring.com/t/14804",
+    preauth_capabilities=DOVECOT_PREAUTH,
+    postauth_capabilities=plain.postauth_capabilities,
+    quirks={
+        "envelope-nil-without-space": "ENVELOPE omits SP between NIL and a following '(' address "
+                                      "list (community.getmailspring.com/t/14804)",
+    },
+))

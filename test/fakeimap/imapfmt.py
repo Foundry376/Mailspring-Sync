@@ -61,11 +61,11 @@ def _addresses(value: Optional[str]) -> bytes:
     return b"(" + b"".join(out) + b")" if out else b"NIL"
 
 
-def envelope(msg) -> bytes:
+def envelope(msg, nil_without_space: bool = False) -> bytes:
     """ENVELOPE per RFC 3501 7.4.2, from a parsed email.message.Message."""
     h = lambda n: _hdr(msg, n)
     from_ = h("From")
-    return b"(" + b" ".join([
+    fields = [
         nstring(h("Date")),
         nstring(h("Subject")),
         _addresses(from_),
@@ -76,7 +76,14 @@ def envelope(msg) -> bytes:
         _addresses(h("Bcc")),
         nstring(h("In-Reply-To")),
         nstring(h("Message-ID")),
-    ]) + b")"
+    ]
+    if not nil_without_space:
+        return b"(" + b" ".join(fields) + b")"
+    buf = fields[0]
+    for nxt in fields[1:]:
+        sep = b"" if (buf.endswith(b"NIL") and nxt.startswith(b"(")) else b" "
+        buf += sep + nxt
+    return b"(" + buf + b")"
 
 
 def _hdr(msg, name) -> Optional[str]:

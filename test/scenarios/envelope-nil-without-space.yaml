@@ -1,0 +1,23 @@
+name: envelope-nil-without-space
+description: >
+  Servers such as o2.pl / wp.pl omit the space between a NIL field and a following '('
+  address list in ENVELOPE responses (e.g. `("<date>" NIL(("name" NIL "user" "host")) ...)`
+  when a message has no Subject header). libetpan's ENVELOPE parser must accept the missing
+  space directly without failing with ErrorParse.
+source: "community.getmailspring.com/t/14804; Vendor/libetpan mailimap_parser.c (mailimap_envelope_parse_full)"
+servers:
+  - {fake: o2-pl}
+mailboxes:
+  INBOX: {messages: {count: 3, no_subject: true}}
+  Archive: {messages: 2}
+steps:
+  - wait: quiescent
+  - server.append: {mailbox: INBOX, messages: 1}
+  - server.append: {mailbox: INBOX, messages: {count: 1, no_subject: true}}
+  - sync: pass
+expect:
+  db_matches_server: {}
+  counts: {INBOX: 5, Archive: 2}
+  log_absent: ["\\[critical\\]"]
+  stable: {passes: 1}
+  running: true
