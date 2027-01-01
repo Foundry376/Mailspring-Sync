@@ -4847,7 +4847,7 @@ static int mailimap_envelope_parse_full(mailstream * fd, MMAPString * buffer, st
  from:
   mailimap_env_from_free(from);
  subject:
-  mailimap_env_subject_free(date);
+  mailimap_env_subject_free(subject);
  date:
   mailimap_env_date_free(date);
  err:
@@ -5039,13 +5039,13 @@ static int mailimap_envelope_parse_workaround_qq_mail(mailstream * fd, MMAPStrin
   return MAILIMAP_NO_ERROR;
 
 second_string:
-  free(second_string);
+  mailimap_nstring_free(second_string);
 first_string:
-  free(first_string);
+  mailimap_nstring_free(first_string);
 from:
   mailimap_env_from_free(from);
 subject:
-  mailimap_env_subject_free(date);
+  mailimap_env_subject_free(subject);
 date:
   mailimap_env_date_free(date);
 err:
@@ -5342,8 +5342,11 @@ static int mailimap_env_message_id_parse_workaround ( mailstream* fd,
 
     cur_token = *indx;
     r = mailimap_dquote_parse ( fd, buffer, parser_ctx, &cur_token );
-    if ( r != MAILIMAP_NO_ERROR )
+    if ( r != MAILIMAP_NO_ERROR ) {
+        mailimap_nstring_free(*result);
+        *result = NULL;
         return r;
+    }
 
     r = mailimap_encapsulated_parse ( fd, buffer, parser_ctx,
         &cur_token, result, progr_rate,
@@ -5352,8 +5355,11 @@ static int mailimap_env_message_id_parse_workaround ( mailstream* fd,
         return r;
 
     r = mailimap_dquote_parse ( fd, buffer, parser_ctx, &cur_token );
-    if ( r != MAILIMAP_NO_ERROR )
+    if ( r != MAILIMAP_NO_ERROR ) {
+        mailimap_nstring_free(*result);
+        *result = NULL;
         return r;
+    }
 
     *indx = cur_token;
     return MAILIMAP_NO_ERROR;

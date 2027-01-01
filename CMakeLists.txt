@@ -85,6 +85,16 @@ IF(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
   find_library(Z_LIB NAMES libz.a z REQUIRED)
   target_link_libraries(mailsync ${Z_LIB})
 
+  add_executable(envelope_parser_test EXCLUDE_FROM_ALL test/unit/envelope_parser_test.cpp)
+  target_include_directories(envelope_parser_test PRIVATE
+    Vendor/libetpan/include
+    Vendor/libetpan/src/low-level/imap
+    Vendor/libetpan/src/data-types)
+  target_link_options(envelope_parser_test PRIVATE
+    -Wl,--wrap=mmap_string_ref
+    -Wl,--wrap=mmap_string_unref)
+  target_link_libraries(envelope_parser_test ${ETPAN_LIB} pthread sasl2 ssl crypto ${Z_LIB})
+
   find_library(RESOLV_LIB NAMES libresolv.a resolv REQUIRED)
   target_link_libraries(mailsync ${RESOLV_LIB})
 
