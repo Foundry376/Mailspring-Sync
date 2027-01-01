@@ -2001,10 +2001,10 @@ void TaskProcessor::performRemoteDestroyEvent(Task * task) {
         } catch (SyncException & ex) {
             bool gone = ex.key.find("404") != string::npos || ex.key.find("410") != string::npos;
             // Gone from the server's own href is what was asked; from a guessed one, maybe not.
-            // A row with neither href nor etag was never confirmed on the server, so hrefForNewEvent
-            // is the only URL our PUT could have targeted; 404/410 there means it isn't on the server.
-            bool knownUrl = !event->href().empty() || event->etag().empty();
-            if (gone && knownUrl) {
+            // No href and no etag: the server never confirmed this row, so the guessed URL is the
+            // one our PUT used. An etag without an href means it exists at an address we don't know.
+            bool neverConfirmed = event->href().empty() && event->etag().empty();
+            if (gone && (!event->href().empty() || neverConfirmed)) {
                 logger->info("Event {} was already gone from the server; removing locally", event->id());
                 store->remove(event.get());
                 continue;
