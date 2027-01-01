@@ -1,0 +1,41 @@
+name: caldav-delete-unsynced-event
+description: >
+  When creating a CalDAV event fails remotely without rolling back the local row (leaving a row
+  with neither href nor etag), deleting it later gets 404 from the server. Because hrefForNewEvent
+  is the only URL our PUT could have targeted, 404 confirms it isn't on the server and removes the
+  local row instead of stranding it.
+source: RFC 4791 section 5.3.2
+env:
+  CALENDAR_SYNC_NOW: 1791936000 # 2026-10-14T00:00Z
+servers:
+  - {fake: dovecot, dav: radicale, separate_dav: {password: calendar-pass, contacts: false}}
+mailboxes:
+  INBOX: {messages: 1}
+calendars:
+  work:
+    name: Work
+    events:
+      planning.ics: {uid: uid-planning, summary: Planning, start: 20261020T090000Z, end: 20261020T100000Z}
+steps:
+  - wait: {expect: {calendars_match_server: {}, event_count: 1}, timeout: 60}
+  - restart: {settings: {dav_password: mistyped}}
+  - wait: {log: "Stopping calendar sync - the calendar server refused its login", timeout: 60}
+  - client.task:
+      __cls: SyncbackEventTask
+      calendar_of: Work
+      event:
+        ics: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mailspring//harness//EN\r\nBEGIN:VEVENT\r\nUID:uid-orphan\r\nDTSTAMP:20261001T000000Z\r\nDTSTART:20261024T090000Z\r\nDTEND:20261024T100000Z\r\nSUMMARY:Orphan\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    as: create
+  - wait: {task: create}
+  - assert:
+      event_count: 2
+  - restart: {settings: {dav_password: calendar-pass}}
+  - wait: {log: "Calendar sync pass 1", timeout: 60}
+  - client.task: {__cls: DestroyEventTask, events_of: ["uid-orphan|"]}
+    as: delete
+  - wait: {task: delete}
+expect:
+  task_error: {create: "Invalid Response Code: 401", delete: null}
+  event_count: 1
+  calendars_match_server: {}
+  running: true
