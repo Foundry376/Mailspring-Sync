@@ -1,0 +1,38 @@
+name: login-too-many-connections-one-worker
+description: >
+  At the connection limit the background worker's login can take the last slot, so that only
+  the foreground worker's is refused. The background worker's next successful pass ends the
+  connection error, which the client answers with a wake; that wake must not retry the
+  refused login at once, or the two workers would keep each other in a loop. The foreground
+  worker logs in once a slot is free.
+source: Same refusal as login-too-many-connections, seen on the foreground worker alone.
+servers:
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 5}
+setup:
+  # The background worker logs in first, and keeps its connection.
+  - server.reject: {at: {hook: before_command, command: "^LOGIN", nth: 2, every: true}, code: ALERT, text: "Too many simultaneous connections. (Failure)"}
+steps:
+  - wait: {counts: {INBOX: 5}, timeout: 30}
+  - wait: {log: "^--sleeping 120s before retrying login", timeout: 30}
+  - client.wake: {}
+  - wait: {seconds: 3}
+  - client.wake: {}
+  - wait: {seconds: 3}
+  - client.wake: {}
+  - wait: {seconds: 3}
+  - assert:
+      running: true
+      connection_error: {cleared: true}
+      log_count: {"^-X Login rejected": {min: 1, max: 1}}
+  - server.clear_hooks: {}
+  - server.append: {mailbox: INBOX, messages: 1}
+  - wait: {seconds: 24}
+  - client.wake: {}
+  - wait: {quiescent: true, timeout: 60}
+expect:
+  running: true
+  log_count: {"^-X Login rejected": {min: 1, max: 1}}
+  counts: {INBOX: 6}
+  db_matches_server: {}

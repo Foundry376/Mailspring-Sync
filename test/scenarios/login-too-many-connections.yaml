@@ -1,0 +1,49 @@
+name: login-too-many-connections
+description: >
+  Gmail refuses a login while the account has too many IMAP connections open. That is no
+  verdict on the credentials and ends on its own, so the engine reports the account offline
+  and keeps retrying, where it used to exit on the first refusal: the client relaunched it
+  into the same refusal, and after five exits stopped syncing the account until the user
+  clicked Try Again. A burst of wakes does not retry within 30 s of a refusal, and each
+  retry uses a new connection.
+source: >
+  Gmail's reply to a login over its limit of 15 connections per account, which mailcore
+  reports as ErrorGmailTooManySimultaneousConnections.
+servers:
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 5}
+setup:
+  - server.reject: {at: {hook: before_command, command: "^LOGIN", every: true}, code: ALERT, text: "Too many simultaneous connections. (Failure)"}
+steps:
+  - wait: {log: "^--sleeping 120s before retrying login", timeout: 30}
+  - client.wake: {}
+  - wait: {seconds: 2}
+  - client.wake: {}
+  - wait: {seconds: 2}
+  - client.wake: {}
+  - wait: {seconds: 2}
+  - assert:
+      running: true
+      connection_error: {reported: true}
+      log_count: {"^-X Login rejected: .*Too many simultaneous connections": {min: 1, max: 1}}
+  # Two more refusals: a rejected password exits on its third.
+  - wait: {seconds: 26}
+  - client.wake: {}
+  - wait: {log: "^-X Login rejected", count: 2, timeout: 10}
+  - wait: {seconds: 32}
+  - client.wake: {}
+  - wait: {log: "^-X Login rejected", count: 3, timeout: 10}
+  - assert: {running: true}
+  - server.clear_hooks: {}
+  - server.drop_connections: {}
+  - wait: {seconds: 32}
+  - client.wake: {}
+  - wait: {counts: {INBOX: 5}, timeout: 20}
+  - wait: {quiescent: true, timeout: 60}
+expect:
+  running: true
+  connection_error: {cleared: true}
+  log_count: {"^-X Login rejected": {min: 3, max: 3}}
+  counts: {INBOX: 5}
+  db_matches_server: {}

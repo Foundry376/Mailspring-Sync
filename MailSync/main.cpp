@@ -177,6 +177,11 @@ static const time_t LOGIN_REJECTED_EPISODE_GAP = 10 * 60;
 // account reconnects, and a burst of wakes would otherwise use up the attempts in seconds.
 static const int LOGIN_REJECTED_MIN_WAIT = 30;
 
+// Gmail refuses a login while the account has too many IMAP connections open, those of other mail
+// apps included. That is no verdict on the credentials, and exiting would only have the client
+// relaunch mailsync into the same refusal a second later.
+static const int TOO_MANY_CONNECTIONS_RETRY_DELAY = 120;
+
 struct LoginRejections {
     size_t count = 0;
     time_t last = 0;
@@ -186,6 +191,16 @@ struct LoginRejections {
 // should be handled as usual. A refusal coded UNAVAILABLE is rewritten in `ex` to ErrorConnection,
 // so the caller handles it as an unreachable server.
 static int handleLoginRejected(SyncException & ex, SyncWorker & worker, LoginRejections & rejections) {
+    if (ex.key == "ErrorGmailTooManySimultaneousConnections") {
+        spdlog::get("logger")->error("-X Login rejected: {}", worker.lastLoginResponse());
+        // The refused connection stays open otherwise, and counts toward the limit.
+        worker.disconnect();
+        // Not rewritten to ErrorConnection: one worker can be refused while the other syncs. The
+        // other's success then ends the connection error, the client answers that with a wake, and
+        // only sleepBeforeRetryingLogin keeps the wake from retrying this login at once.
+        SharedDeltaStream()->beginConnectionError(worker.account->id());
+        return TOO_MANY_CONNECTIONS_RETRY_DELAY;
+    }
     if (ex.key != "ErrorAuthentication") {
         return -1;
     }
