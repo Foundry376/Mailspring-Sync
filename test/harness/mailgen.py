@@ -47,6 +47,7 @@ def message(
     age_days: Optional[float] = None,   # push the Date back, e.g. beyond the body-prefetch window
     transfer_encoding: str = "7bit",    # or quoted-printable / base64 for a non-ASCII body
     body_lines: int = 0,   # pad the default body with lines "pad00000 lorem" .. "pad{N-1:05d} lorem"
+    no_subject: bool = False,
 ) -> bytes:
     """Message number n of a series. Deterministic for the same arguments."""
     name, addr = sender or SENDERS[n % len(SENDERS)]
@@ -66,7 +67,7 @@ def message(
         ("From", f"{name} <{addr}>"),
         ("To", to),
         *([("Cc", cc)] if cc else []),
-        ("Subject", subject),
+        *([] if no_subject else [("Subject", subject)]),
         ("MIME-Version", "1.0"),
     ]
     if in_reply_to:

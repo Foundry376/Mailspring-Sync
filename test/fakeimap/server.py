@@ -1103,7 +1103,9 @@ class Session(socketserver.StreamRequestHandler):
             elif up == "RFC822.SIZE":
                 out.append(b"RFC822.SIZE %d" % m.size)
             elif up == "ENVELOPE":
-                out.append(b"ENVELOPE " + imapfmt.envelope(m.parsed))
+                out.append(b"ENVELOPE " + imapfmt.envelope(
+                    m.parsed, nil_without_space=self.p.has("envelope-nil-without-space")
+                ))
             elif up == "BODYSTRUCTURE":
                 out.append(b"BODYSTRUCTURE " + imapfmt.bodystructure(m.parsed, extended=True))
             elif up == "BODY":
