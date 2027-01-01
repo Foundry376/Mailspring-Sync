@@ -1,0 +1,47 @@
+name: sync-folder-error-continues-other-folders
+description: >
+  SyncWorker::syncNow iterates folders in role order (inbox, sent, drafts, ..., archive, then
+  unroled folders). When a folder throws a non-connection / non-auth SyncException after its
+  STATUS succeeded — either from SELECT NO [NOPERM] on Sent or from a folder-wide FETCH NO on
+  Drafts aborting UID isolation after 4 consecutive failures rather than bisecting the whole
+  range — syncNow must catch it per folder, roll back uncommitted localStatus mutations, clear
+  busy, record the folder as uncovered, and finish syncing every remaining folder. Once the
+  refusal clears, a subsequent normal sync pass syncs both Sent and Drafts in full.
+source: "community.getmailspring.com/t/14804; MailSync/SyncWorker.cpp (SyncWorker::syncNow per-folder catch, fetchMessagesByUIDIsolated)"
+servers:
+  - {fake: plain}
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 3}
+  Sent: {messages: 3}
+  Drafts: {messages: 6}
+  Archive: {messages: 4}
+  Notes: {messages: 2}
+setup:
+  - server.reject:
+      at: {hook: before_command, session: background, command: "^SELECT \"?Sent\"?$", every: true}
+      code: NOPERM
+      text: "Permission denied"
+  - server.reject:
+      at: {hook: before_command, session: background, mailbox: Drafts, command: "^UID FETCH ", every: true}
+      code: SERVERBUG
+      text: "Mailbox index corrupted"
+steps:
+  - wait: quiescent
+  - assert:
+      counts: {INBOX: 3, Sent: 0, Drafts: 0, Archive: 4, Notes: 2}
+  - server.clear_hooks: {}
+  - sync: pass
+  - wait: quiescent
+expect:
+  db_matches_server: {}
+  counts: {INBOX: 3, Sent: 3, Drafts: 6, Archive: 4, Notes: 2}
+  log_present:
+    - "SyncNow: syncing folder Sent failed"
+    - "Drafts: aborting UID isolation after 4 consecutive individual fetch failures"
+    - "SyncNow: syncing folder Drafts failed"
+  log_absent:
+    - "Drafts: skipping UID 4"
+    - "Drafts: skipping UID 5"
+  stable: {passes: 1}
+  running: true

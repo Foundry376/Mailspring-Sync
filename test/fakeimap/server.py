@@ -1100,6 +1100,8 @@ class Session(socketserver.StreamRequestHandler):
                 force_modseq = False
             elif up == "INTERNALDATE":
                 out.append(b"INTERNALDATE " + imapfmt.internaldate(m.internaldate).encode())
+            elif up == "ENVELOPE" and m.raw_envelope is not None:
+                out.append(b"ENVELOPE " + m.raw_envelope)
             elif up == "RFC822.SIZE":
                 out.append(b"RFC822.SIZE %d" % m.size)
             elif up == "ENVELOPE":

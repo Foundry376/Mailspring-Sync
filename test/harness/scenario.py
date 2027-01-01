@@ -606,6 +606,8 @@ class ScenarioRun:
             s.set_uidvalidity(arg["mailbox"], int(arg["value"]))
         elif op == "set_uidnext":
             s.set_uidnext(arg["mailbox"], int(arg["value"]))
+        elif op == "set_envelope":
+            s.set_envelope(arg["mailbox"], int(arg["uid"]), arg["envelope"])
         elif op == "drop_connections":
             s.drop_connections()
         elif op == "drop_connection":

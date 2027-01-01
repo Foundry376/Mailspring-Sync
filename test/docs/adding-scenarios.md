@@ -118,6 +118,8 @@ records outcomes for one binary and diffs two recordings (see
 | migration-v13-repairs-contacts | V13 repairs those names and CardDAV rows written with a grouped EMAIL or an empty FN | fake | pass |
 | contacts-from-received-mail | found-in-mail contacts from received mail's From/To/Cc, scored 10 per sent and 1 per received message; none from Junk, Trash, drafts or mass mail | fake, dovecot | pass (fails on 5b8f6bd) |
 | migration-v16-recounts-contacts | V16 rescores every mail contact from every message, keeping names and the hidden flag | fake | pass |
+| sync-malformed-envelope-and-bad-uid | forum 14804: per-UID bisect, `BODY.PEEK[HEADER]` fallback on malformed ENVELOPE, single-UID `NO Fetch failed` skip + deferred UIDVALIDITY cleanup and CONDSTORE retry | fake ×2 | pass |
+| sync-folder-error-continues-other-folders | forum 14804: per-folder `SyncException` caught in `syncNow` (including folder-wide `NO` aborting bisection) so later folders still sync and recover | fake ×2 | pass |
 
 Gaps worth filling next: iCloud / Outlook / NetEase behaviour needs recordings
 (`tools/record_personality.py`) before their quirks can be asserted; `--mode test` and the

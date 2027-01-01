@@ -108,6 +108,7 @@ private:
     // synced past `syncedMinUID`, or those messages are lost until UIDVALIDITY changes.
     struct UIDRangeSyncResult {
         bool truncated = false;
+        bool skipped = false;
         uint32_t syncedMinUID = 1;
         // Total messages in the range that needed full headers, before any truncation.
         size_t needed = 0;
@@ -127,9 +128,11 @@ private:
 
     UIDRangeSyncResult syncFolderUIDRange(Folder & folder, Range range, bool heavyInitialRequest, vector<SyncedMessage> * syncedMessages = nullptr);
 
+    Array * fetchMessagesByUIDIsolated(Folder & folder, IMAPMessagesRequestKind kind, const std::vector<uint32_t> & uids, std::set<uint32_t> & skippedUIDs, bool & hitMessageLimit, const char * context, bool skipInitialBatchAttempt = false);
+
     void noopSelectedFolder();
 
-    void syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus & remoteStatus, bool mustSyncAll);
+    bool syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus & remoteStatus, bool mustSyncAll);
 
     void fetchRangeInFolder(String * folder, std::string folderId, Range range);
 

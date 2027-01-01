@@ -241,6 +241,10 @@ class FakeServer(Server):
     def set_uidnext(self, mailbox, value):
         self.store.set_uidnext(mailbox, value)
 
+    def set_envelope(self, mailbox, uid, raw_envelope):
+        raw = raw_envelope.encode("utf-8") if isinstance(raw_envelope, str) else raw_envelope
+        self.store.set_envelope(mailbox, uid, raw)
+
     def duplicate(self, mailbox, uids, dest):
         self.store.duplicate(mailbox, list(uids), dest)
 

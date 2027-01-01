@@ -1,0 +1,88 @@
+name: sync-malformed-envelope-and-bad-uid
+description: >
+  A single malformed ENVELOPE (such as an unescaped quote in an address field) or a single
+  UID that the server refuses with `NO Fetch failed` must not block the rest of the batch or
+  loop forever. Multi-UID fetches bisect to isolate the bad UID; a single-UID ErrorParse on
+  an ENVELOPE request retries with BODY.PEEK[HEADER] and ingests the message cleanly, while a
+  single-UID ErrorFetch logs and skips only that UID without falsely deleting an existing
+  local placement in Step 5 or spinning shouldRetryTruncatedScan / moreToSync. Also verifies
+  that a skipped UID during CHANGEDSINCE or a UIDVALIDITY rebuild schedules a gap/deep scan
+  for the next pass (without force_scans) and cleans up unassigned UID-0 placements once the
+  transient failure clears.
+source: "community.getmailspring.com/t/14804; MailSync/SyncWorker.cpp (fetchMessagesByUIDIsolated, syncFolderUIDRange, syncFolderChangesViaCondstore)"
+servers:
+  - {fake: plain}
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 4}
+  Archive: {messages: 4}
+  Sent: {messages: 3}
+setup:
+  - server.set_envelope:
+      mailbox: INBOX
+      uid: 2
+      envelope: '("Thu, 31 Dec 2026 12:00:00 +0000" "Message 2" (("Alice" NIL ""alice" "example.org")) NIL NIL (("Harness Test" NIL "test" "example.test")) NIL NIL NIL "<broken-2@example.test>")'
+  - server.reject:
+      at: {hook: before_command, mailbox: Archive, command: "^UID FETCH (?:[1-3]:(?:[3-9]|\\*)|3(?:,[0-9:,]+)?|[0-9:,]+,3(?:,[0-9:,]+)?) .*ENVELOPE", every: true}
+      code: SERVERBUG
+      text: "Fetch failed"
+steps:
+  - wait: quiescent
+  - assert:
+      counts: {INBOX: 4, Archive: 3, Sent: 3}
+  # While stopped, add two INBOX messages (UID 5 with a broken ENVELOPE, UID 6 healthy) so
+  # incremental sync (newMessages on plain, CHANGEDSINCE on dovecot) hits a multi-UID batch
+  # failure, and make Sent UID 2 (already stored locally) fail future fetches while UID 4 is
+  # added so a rescan must keep UID 2 rather than deleting it as vanished.
+  - restart:
+      before:
+        - server.append: {mailbox: INBOX, messages: 2}
+        - server.set_envelope:
+            mailbox: INBOX
+            uid: 5
+            envelope: '("Thu, 31 Dec 2026 12:15:00 +0000" "Message 5" (("Bob" NIL ""bob" "example.net")) NIL NIL (("Harness Test" NIL "test" "example.test")) NIL NIL NIL "<broken-5@example.test>")'
+        - server.append: {mailbox: Sent, messages: 1}
+        - server.flags: {mailbox: Sent, uids: [2], add: ["\\Flagged"]}
+        - server.reject:
+            at: {hook: before_command, mailbox: Sent, command: "^UID FETCH (?:[1-2]:(?:[2-9]|\\*)|2(?:,[0-9:,]+)?) .*ENVELOPE", every: true}
+            code: SERVERBUG
+            text: "Fetch failed"
+  - wait: quiescent
+  - force_scans: {}
+  - wait: quiescent
+  - assert:
+      counts: {INBOX: 6, Archive: 3, Sent: 4}
+  # Expunge Archive UID 4 and bump Archive UIDVALIDITY while Archive UID 3 still fails so the
+  # rebuild relinks UIDs 1 & 2, skips UID 3, and defers deleteUnassignedPlacements (leaving 2
+  # assigned placements and 3 shown messages in Archive); also append Sent UID 5 while
+  # rejecting its ENVELOPE fetch so CHANGEDSINCE / newMessages skips UID 5 and backdates lastDeep.
+  - server.expunge: {mailbox: Archive, uids: [4]}
+  - server.set_uidvalidity: {mailbox: Archive, value: 987654}
+  - server.reject:
+      at: {hook: before_command, mailbox: Sent, command: "^UID FETCH (?:[1-5]:(?:[5-9]|\\*)|5(?:,[0-9:,]+)?|[0-9:,]+,5(?:,[0-9:,]+)?) .*ENVELOPE", every: true}
+      code: SERVERBUG
+      text: "Fetch failed"
+  - server.append: {mailbox: Sent, messages: 1}
+  - sync: pass
+  - assert:
+      counts: {INBOX: 6, Archive: 2, Sent: 4}
+      shown: {INBOX: 6, Archive: 3, Sent: 4}
+  # Once transient server errors clear, a normal sync pass (without force_scans) must run the
+  # backdated deep/gap scan, ingest Archive UID 3 and Sent UID 5, update Sent UID 2's flags,
+  # and sweep Archive UID 4's leftover UID-0 placement.
+  - server.clear_hooks: {}
+  - sync: pass
+  - wait: quiescent
+expect:
+  db_matches_server: {}
+  counts: {INBOX: 6, Archive: 3, Sent: 5}
+  shown: {INBOX: 6, Archive: 3, Sent: 5}
+  log_present:
+    - "INBOX: ENVELOPE parse failed for UID 2, retrying with BODY\\.PEEK\\[HEADER\\]"
+    - "INBOX: ENVELOPE parse failed for UID 5, retrying with BODY\\.PEEK\\[HEADER\\]"
+    - "Archive: skipping UID 3 after individual fetch failed \\(ErrorFetch\\)"
+    - "Deleted 1 copies in Archive the UIDVALIDITY rebuild did not find\\."
+    - "Sent: skipping UID 2 after individual"
+    - "Sent: skipping UID 5 after individual"
+  stable: {passes: 1}
+  running: true
