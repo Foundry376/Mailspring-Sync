@@ -2830,18 +2830,18 @@ IMAPSyncResult * IMAPSession::fetchMessages(String * folder, IMAPMessagesRequest
     }
     
     if (clist_begin(hdrlist) != NULL) {
-        struct mailimap_header_list * imap_hdrlist;
         struct mailimap_section * section;
         
-        imap_hdrlist = mailimap_header_list_new(hdrlist);
-        
         /*
-         * If the IMAPRequestKindFullHeaders is set then we have to fetch the full headers 
-         * otherwise only the specified list of headers 
+         * If IMAPMessagesRequestKindAllHeaders is set then fetch the full header block
+         * (BODY.PEEK[HEADER]); otherwise fetch only the specified header fields.
          */
         if ((requestKind & IMAPMessagesRequestKindAllHeaders) != 0) {
+           clist_foreach(hdrlist, (clist_func) free, NULL);
+           clist_free(hdrlist);
            section = mailimap_section_new_header();
         } else {
+           struct mailimap_header_list * imap_hdrlist = mailimap_header_list_new(hdrlist);
            section = mailimap_section_new_header_fields(imap_hdrlist);
         }
 

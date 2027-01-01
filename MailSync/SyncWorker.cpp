@@ -58,8 +58,23 @@
 #define MODSEQ_TRUNCATION_THRESHOLD 4000
 #define MODSEQ_TRUNCATION_UID_COUNT 12000
 
+// Tracks deferred deleteUnassignedPlacements() after store->resetPlacementUIDs() when a
+// UIDVALIDITY rebuild cannot scan the entire folder cleanly in one pass:
+//   0 (or absent): no unassigned UID-0 placements awaiting cleanup
+//   1: rebuild truncated without skips; initial-sync walk can clean up once it reaches UID 1 cleanly
+//   2: rebuild or walk skipped at least one failed UID; requires a clean full-folder 1:* scan
+#define LS_UIDVALIDITY_CLEANUP             "uidvalidityCleanup"
+#define MAX_CONSECUTIVE_ISOLATION_FAILURES 4
+
 using namespace mailcore;
 using namespace std;
+
+static int uidvalidityCleanupState(const json & localStatus) {
+    if (localStatus.count(LS_UIDVALIDITY_CLEANUP) > 0 && localStatus[LS_UIDVALIDITY_CLEANUP].is_number_integer()) {
+        return localStatus[LS_UIDVALIDITY_CLEANUP].get<int>();
+    }
+    return 0;
+}
 
 static time_t orphanSweepMaxWait() {
     static const time_t wait = [] {
@@ -67,6 +82,48 @@ static time_t orphanSweepMaxWait() {
         return seconds > 0 ? (time_t)seconds : (time_t)(ORPHAN_SWEEP_MAX_WAIT);
     }();
     return wait;
+}
+
+// Connection, TLS, sign-in, and account-wide rate-limit failures affect the session or
+// account as a whole and must propagate to runBackgroundSyncWorker's backoff/offline handler
+// rather than being absorbed as a single-folder error.
+static bool isSessionOrAccountError(ErrorCode err) {
+    switch (err) {
+        case ErrorConnection:
+        case ErrorInvalidAccount:
+        case ErrorNoImplementedAuthMethods:
+        case ErrorTLSNotAvailable:
+        case ErrorStartTLSNotAvailable:
+        case ErrorCertificate:
+        case ErrorAuthentication:
+        case ErrorAuthenticationRequired:
+        case ErrorGmailIMAPNotEnabled:
+        case ErrorGmailExceededBandwidthLimit:
+        case ErrorGmailTooManySimultaneousConnections:
+        case ErrorGmailApplicationSpecificPasswordRequired:
+        case ErrorOutlookLoginViaWebBrowser:
+        case ErrorTiscaliSimplePassword:
+        case ErrorMobileMeMoved:
+        case ErrorYahooUnavailable:
+        case ErrorNeedsConnectToWebmail:
+        case ErrorNoValidServerFound:
+        case ErrorCompression:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool isSessionOrAccountException(SyncException & ex) {
+    if (ex.isOffline()) {
+        return true;
+    }
+    for (const auto & entry : ErrorCodeToTypeMap) {
+        if (entry.second == ex.key && isSessionOrAccountError(entry.first)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 
@@ -301,7 +358,9 @@ void SyncWorker::idleCycleIteration()
         if (err != ErrorCode::ErrorNone) {
             logger->warn("STATUS {} failed ({}); skipping the change check before IDLE", inbox->path(), ErrorCodeToTypeMap[err]);
         } else if (session.storedCapabilities()->containsIndex(IMAPCapabilityCondstore)) {
-            syncFolderChangesViaCondstore(*inbox, remoteStatus, false);
+            if (syncFolderChangesViaCondstore(*inbox, remoteStatus, false)) {
+                inbox->localStatus()[LS_LAST_DEEP] = 0;
+            }
         } else {
             uint32_t uidnext = remoteStatus.uidNext();
             uint32_t syncedMinUID = inbox->localStatus()[LS_SYNCED_MIN_UID].get<uint32_t>();
@@ -474,336 +533,404 @@ bool SyncWorker::syncNow()
     });
 
     for (auto & folder : folders) {
-        String path = AS_MCSTR(folder->path());
-        ErrorCode err = ErrorCode::ErrorNone;
-        IMAPFolderStatus * remoteStatusPtr = session.folderStatus(&path, &err);
-        if (err != ErrorNone) {
-            logger->warn("SyncNow: unable to get folder status for {} ({}), skipping...", folder->path(), ErrorCodeToTypeMap[err]);
-            // markAllFoldersBusy set `busy`, and nothing below will run to clear it.
-            json initialLocalStatus = folder->localStatus();
-            folder->localStatus()[LS_BUSY] = false;
-            store->saveFolderStatus(folder.get(), initialLocalStatus);
-            recordCoverage(*folder, false);
-            continue;
-        }
-
-        json & localStatus = folder->localStatus();
-        json initialLocalStatus = localStatus; // note: json not json&
-        IMAPFolderStatus & remoteStatus = *remoteStatusPtr;
-        bool firstChunk = false;
-        bool deepScanIncomplete = false;
-        bool covered = true;
-
-        // Coremail (NetEase) omits UIDNEXT from STATUS, and hMailServer and home.pl report
-        // UIDNEXT 0 (Geary imap-status-data.vala), so new mail cannot be detected from it. The
-        // message / unseen / recent counts are the only signal, and a change in any of them
-        // deep-scans this folder.
-        bool countsChanged = false;
-        if (remoteStatus.uidNext() == 0) {
-            auto changed = [&localStatus](const char * key, uint32_t value) {
-                return !localStatus.count(key) || !localStatus[key].is_number() ||
-                       localStatus[key].get<uint32_t>() != value;
-            };
-            countsChanged = changed(LS_MESSAGE_COUNT, remoteStatus.messageCount()) ||
-                            changed(LS_UNSEEN_COUNT, remoteStatus.unseenCount()) ||
-                            changed(LS_RECENT_COUNT, remoteStatus.recentCount());
-        }
-        
-        // Step 1: Check folder UIDValidity
-        if (localStatus.empty() || localStatus[LS_UIDVALIDITY].is_null()) {
-            // We're about to fetch the top N UIDs in the folder and start working backwards in time.
-            // When we eventually finish and start using CONDSTORE, this will be the highestmodseq
-            // from the /oldest/ synced block of UIDs, ensuring we see changes.
-            localStatus[LS_HIGHESTMODSEQ] = remoteStatus.highestModSeqValue();
-            localStatus[LS_UIDVALIDITY] = remoteStatus.uidValidity();
-            localStatus[LS_UIDVALIDITY_RESET_COUNT] = 0;
-            localStatus[LS_UIDNEXT] = remoteStatus.uidNext();
-            localStatus[LS_SYNCED_MIN_UID] = remoteStatus.uidNext();
-            localStatus[LS_LAST_SHALLOW] = 0;
-            localStatus[LS_LAST_DEEP] = 0;
-            firstChunk = true;
-        }
-        
-        // Step 1.5: Should we skip this folder? Syncing a duplicate \All view as a placement
-        // would double header traffic and rows, file every thread under "Archive" (the
-        // [archive, all] role group), and a delete from All Mail on Bridge is a delete
-        // everywhere. The folder is still created so the client can archive into it.
-        bool isDuplicateAllMail = MailUtils::isDuplicateAllMail(account.get(), folder.get(), isGmail);
-
-        if (isDuplicateAllMail) {
-            logger->info("SyncNow: skipped duplicate \\All folder {}", folder->path());
-            markFolderStatusSynced(localStatus, remoteStatus);
-            store->saveFolderStatus(folder.get(), initialLocalStatus);
-            recordCoverage(*folder, true);
-            continue;
-        }
-
-        if (localStatus[LS_UIDVALIDITY].get<uint32_t>() != remoteStatus.uidValidity()) {
-            // The UIDs the server previously reported for this folder mean nothing now. Every
-            // placement in the folder is set to UID 0 - still visible, no deltas -
-            // and a full scan re-fetches the headers, hashes them to the same message ids and
-            // assigns the new UIDs through the ordinary upsert. Only once the scan has covered
-            // the whole folder can a row still at UID 0 be called gone; a truncated rebuild
-            // leaves its tail at UID 0 for the initial-sync walk to finish, and the walk
-            // deletes the leftovers when it reaches UID 1.
-            //
-            // syncedMinUID is reset to 1 (or to the rebuild's remainder). If the initial scan of
-            // the folder had not finished, this can create a large number of messages at once.
-            logger->warn("UIDInvalidity! Resetting placement UIDs in {}, rebuilding index. This may take a moment...", folder->path());
-            store->resetPlacementUIDs(*folder);
-            auto rebuilt = syncFolderUIDRange(*folder, RangeMake(1, UINT64_MAX), false);
-            if (!rebuilt.truncated) {
-                processor->deleteUnassignedPlacements(*folder);
+        json initialLocalStatus = folder->localStatus(); // note: json not json&
+        try {
+            String path = AS_MCSTR(folder->path());
+            ErrorCode err = ErrorCode::ErrorNone;
+            IMAPFolderStatus * remoteStatusPtr = session.folderStatus(&path, &err);
+            if (err != ErrorNone) {
+                if (isSessionOrAccountError(err)) {
+                    throw SyncException(err, "SyncNow - folderStatus");
+                }
+                logger->warn("SyncNow: unable to get folder status for {} ({}), skipping...", folder->path(), ErrorCodeToTypeMap[err]);
+                // markAllFoldersBusy set `busy`, and nothing below will run to clear it.
+                folder->localStatus()[LS_BUSY] = false;
+                store->saveFolderStatus(folder.get(), initialLocalStatus);
+                recordCoverage(*folder, false);
+                continue;
             }
 
-            if (localStatus.count(LS_UIDVALIDITY_RESET_COUNT) == 0) {
-                localStatus[LS_UIDVALIDITY_RESET_COUNT] = 1;
+            json & localStatus = folder->localStatus();
+            IMAPFolderStatus & remoteStatus = *remoteStatusPtr;
+            bool firstChunk = false;
+            bool deepScanIncomplete = false;
+            bool covered = true;
+
+            // Coremail (NetEase) omits UIDNEXT from STATUS, and hMailServer and home.pl report
+            // UIDNEXT 0 (Geary imap-status-data.vala), so new mail cannot be detected from it. The
+            // message / unseen / recent counts are the only signal, and a change in any of them
+            // deep-scans this folder.
+            bool countsChanged = false;
+            if (remoteStatus.uidNext() == 0) {
+                auto changed = [&localStatus](const char * key, uint32_t value) {
+                    return !localStatus.count(key) || !localStatus[key].is_number() ||
+                           localStatus[key].get<uint32_t>() != value;
+                };
+                countsChanged = changed(LS_MESSAGE_COUNT, remoteStatus.messageCount()) ||
+                                changed(LS_UNSEEN_COUNT, remoteStatus.unseenCount()) ||
+                                changed(LS_RECENT_COUNT, remoteStatus.recentCount());
             }
-            localStatus[LS_UIDVALIDITY_RESET_COUNT] = localStatus[LS_UIDVALIDITY_RESET_COUNT].get<uint32_t>() + 1;
-            localStatus[LS_HIGHESTMODSEQ] = remoteStatus.highestModSeqValue();
-            localStatus[LS_UIDVALIDITY] = remoteStatus.uidValidity();
-            localStatus[LS_UIDNEXT] = remoteStatus.uidNext();
-            // If the rebuild couldn't re-map every message in one pass, leave syncedMinUID above the
-            // remainder so the initial-sync loop walks back down and picks them up.
-            localStatus[LS_SYNCED_MIN_UID] = rebuilt.truncated ? rebuilt.syncedMinUID : 1;
-            localStatus[LS_LAST_SHALLOW] = time(0);
-            localStatus[LS_LAST_DEEP] = time(0);
-            localStatus[LS_MESSAGE_COUNT] = remoteStatus.messageCount();
-            localStatus[LS_UNSEEN_COUNT] = remoteStatus.unseenCount();
-            localStatus[LS_RECENT_COUNT] = remoteStatus.recentCount();
-            // This branch skips the bookkeeping at the end of the loop body, which is where `busy`
-            // (set for every folder at the start of the pass) is normally cleared. If the rebuild
-            // left a remainder we have to ask for another iteration here or the remaining messages
-            // drain at one chunk per sleep interval while the folder sits unlinked and half empty.
-            localStatus[LS_BUSY] = rebuilt.truncated;
-            if (rebuilt.truncated) {
-                syncAgainImmediately = true;
+            
+            // Step 1: Check folder UIDValidity
+            if (localStatus.empty() || localStatus[LS_UIDVALIDITY].is_null()) {
+                // We're about to fetch the top N UIDs in the folder and start working backwards in time.
+                // When we eventually finish and start using CONDSTORE, this will be the highestmodseq
+                // from the /oldest/ synced block of UIDs, ensuring we see changes.
+                localStatus[LS_HIGHESTMODSEQ] = remoteStatus.highestModSeqValue();
+                localStatus[LS_UIDVALIDITY] = remoteStatus.uidValidity();
+                localStatus[LS_UIDVALIDITY_RESET_COUNT] = 0;
+                localStatus[LS_UIDNEXT] = remoteStatus.uidNext();
+                localStatus[LS_SYNCED_MIN_UID] = remoteStatus.uidNext();
+                localStatus[LS_LAST_SHALLOW] = 0;
+                localStatus[LS_LAST_DEEP] = 0;
+                firstChunk = true;
+            }
+            
+            // Step 1.5: Should we skip this folder? Syncing a duplicate \All view as a placement
+            // would double header traffic and rows, file every thread under "Archive" (the
+            // [archive, all] role group), and a delete from All Mail on Bridge is a delete
+            // everywhere. The folder is still created so the client can archive into it.
+            bool isDuplicateAllMail = MailUtils::isDuplicateAllMail(account.get(), folder.get(), isGmail);
+
+            if (isDuplicateAllMail) {
+                logger->info("SyncNow: skipped duplicate \\All folder {}", folder->path());
+                markFolderStatusSynced(localStatus, remoteStatus);
+                store->saveFolderStatus(folder.get(), initialLocalStatus);
+                recordCoverage(*folder, true);
+                continue;
             }
 
-            store->saveFolderStatus(folder.get(), initialLocalStatus);
-            recordCoverage(*folder, !rebuilt.truncated);
-            continue;
-        }
-        
-        // Step 2: Initial sync. Until we reach UID 1, we grab chunks of messages
-        uint32_t syncedMinUID = localStatus[LS_SYNCED_MIN_UID].get<uint32_t>();
-        // Note: the chunk is sized to MAX_FULL_HEADERS_REQUEST_SIZE so it resolves in a single
-        // full-headers request. A larger chunk is no longer incorrect - syncFolderUIDRange reports
-        // how far down it got and we only record that much - but it costs an extra attributes-only
-        // fetch across the whole chunk for every MAX_FULL_HEADERS_REQUEST_SIZE messages ingested.
-        uint32_t chunkSize = firstChunk ? 750 : MAX_FULL_HEADERS_REQUEST_SIZE;
+            if (localStatus[LS_UIDVALIDITY].get<uint32_t>() != remoteStatus.uidValidity()) {
+                // The UIDs the server previously reported for this folder mean nothing now. Every
+                // placement in the folder is set to UID 0 - still visible, no deltas -
+                // and a full scan re-fetches the headers, hashes them to the same message ids and
+                // assigns the new UIDs through the ordinary upsert. Only once the scan has covered
+                // the whole folder can a row still at UID 0 be called gone; a truncated rebuild
+                // leaves its tail at UID 0 for the initial-sync walk to finish, and the walk
+                // deletes the leftovers when it reaches UID 1.
+                //
+                // syncedMinUID is reset to 1 (or to the rebuild's remainder). If the initial scan of
+                // the folder had not finished, this can create a large number of messages at once.
+                logger->warn("UIDInvalidity! Resetting placement UIDs in {}, rebuilding index. This may take a moment...", folder->path());
+                store->resetPlacementUIDs(*folder);
+                auto rebuilt = syncFolderUIDRange(*folder, RangeMake(1, UINT64_MAX), false);
+                if (!rebuilt.truncated && !rebuilt.skipped) {
+                    processor->deleteUnassignedPlacements(*folder);
+                    if (uidvalidityCleanupState(localStatus) != 0) {
+                        localStatus[LS_UIDVALIDITY_CLEANUP] = 0;
+                    }
+                } else {
+                    localStatus[LS_UIDVALIDITY_CLEANUP] = rebuilt.skipped ? 2 : 1;
+                }
 
-        uint32_t walkStartUID = syncedMinUID;
-        if (syncedMinUID > 1) {
-            // The UID value space is sparse, meaning there can be huge gaps where there are no
-            // messages. If the folder indicates UIDNext is 100000 but there are only 100 messages,
-            // go ahead and fetch them all in one chunk. Otherwise, scan the UID space in chunks,
-            // ensuring we never bite off more than we can chew.
-            uint32_t chunkMinUID = syncedMinUID > chunkSize ? syncedMinUID - chunkSize : 1;
-            if (remoteStatus.messageCount() < MAX_SINGLE_RANGE_SWEEP_SIZE) {
-                // Note: this can hand syncFolderUIDRange a range holding more messages than one
-                // full-headers request covers. That is safe now - it reports back how far down it
-                // actually got and we only record that much below.
-                chunkMinUID = 1;
+                if (localStatus.count(LS_UIDVALIDITY_RESET_COUNT) == 0) {
+                    localStatus[LS_UIDVALIDITY_RESET_COUNT] = 1;
+                }
+                localStatus[LS_UIDVALIDITY_RESET_COUNT] = localStatus[LS_UIDVALIDITY_RESET_COUNT].get<uint32_t>() + 1;
+                localStatus[LS_HIGHESTMODSEQ] = remoteStatus.highestModSeqValue();
+                localStatus[LS_UIDVALIDITY] = remoteStatus.uidValidity();
+                localStatus[LS_UIDNEXT] = remoteStatus.uidNext();
+                // If the rebuild couldn't re-map every message in one pass, leave syncedMinUID above the
+                // remainder so the initial-sync loop walks back down and picks them up.
+                localStatus[LS_SYNCED_MIN_UID] = rebuilt.truncated ? rebuilt.syncedMinUID : 1;
+                localStatus[LS_LAST_SHALLOW] = time(0);
+                // If any UID failed and was skipped, leave lastDeep at 0 so the next background
+                // pass runs a full 1:* scan to retry it and finish deleteUnassignedPlacements.
+                localStatus[LS_LAST_DEEP] = rebuilt.skipped ? 0 : time(0);
+                localStatus[LS_MESSAGE_COUNT] = remoteStatus.messageCount();
+                localStatus[LS_UNSEEN_COUNT] = remoteStatus.unseenCount();
+                localStatus[LS_RECENT_COUNT] = remoteStatus.recentCount();
+                // This branch skips the bookkeeping at the end of the loop body, which is where `busy`
+                // (set for every folder at the start of the pass) is normally cleared. If the rebuild
+                // left a remainder we have to ask for another iteration here or the remaining messages
+                // drain at one chunk per sleep interval while the folder sits unlinked and half empty.
+                localStatus[LS_BUSY] = rebuilt.truncated;
+                if (rebuilt.truncated) {
+                    syncAgainImmediately = true;
+                }
+
+                store->saveFolderStatus(folder.get(), initialLocalStatus);
+                recordCoverage(*folder, !rebuilt.truncated && !rebuilt.skipped);
+                continue;
             }
-            auto chunk = syncFolderUIDRange(*folder, RangeMake(chunkMinUID, syncedMinUID - chunkMinUID), true);
+            
+            // Step 2: Initial sync. Until we reach UID 1, we grab chunks of messages
+            uint32_t syncedMinUID = localStatus[LS_SYNCED_MIN_UID].get<uint32_t>();
+            // Note: the chunk is sized to MAX_FULL_HEADERS_REQUEST_SIZE so it resolves in a single
+            // full-headers request. A larger chunk is no longer incorrect - syncFolderUIDRange reports
+            // how far down it got and we only record that much - but it costs an extra attributes-only
+            // fetch across the whole chunk for every MAX_FULL_HEADERS_REQUEST_SIZE messages ingested.
+            uint32_t chunkSize = firstChunk ? 750 : MAX_FULL_HEADERS_REQUEST_SIZE;
 
-            // Only record the part of the chunk we actually ingested. If the folder held more
-            // messages in this UID range than we were willing to fetch at once, the remainder is
-            // picked up on the next iteration - advancing past them would drop them permanently,
-            // because CONDSTORE/QRESYNC only reports messages changed since our highestmodseq.
-            if (chunk.truncated && chunk.syncedMinUID > chunkMinUID && chunk.syncedMinUID < syncedMinUID) {
-                chunkMinUID = chunk.syncedMinUID;
+            uint32_t walkStartUID = syncedMinUID;
+            bool walkSkipped = false;
+            int cleanupState = uidvalidityCleanupState(localStatus);
+            if (syncedMinUID > 1) {
+                // The UID value space is sparse, meaning there can be huge gaps where there are no
+                // messages. If the folder indicates UIDNext is 100000 but there are only 100 messages,
+                // go ahead and fetch them all in one chunk. Otherwise, scan the UID space in chunks,
+                // ensuring we never bite off more than we can chew.
+                uint32_t chunkMinUID = syncedMinUID > chunkSize ? syncedMinUID - chunkSize : 1;
+                if (remoteStatus.messageCount() < MAX_SINGLE_RANGE_SWEEP_SIZE) {
+                    // Note: this can hand syncFolderUIDRange a range holding more messages than one
+                    // full-headers request covers. That is safe now - it reports back how far down it
+                    // actually got and we only record that much below.
+                    chunkMinUID = 1;
+                }
+                auto chunk = syncFolderUIDRange(*folder, RangeMake(chunkMinUID, syncedMinUID - chunkMinUID), true);
+                walkSkipped = chunk.skipped;
+                if (chunk.skipped && cleanupState == 1) {
+                    cleanupState = 2;
+                    localStatus[LS_UIDVALIDITY_CLEANUP] = 2;
+                }
+
+                // Only record the part of the chunk we actually ingested. If the folder held more
+                // messages in this UID range than we were willing to fetch at once, the remainder is
+                // picked up on the next iteration - advancing past them would drop them permanently,
+                // because CONDSTORE/QRESYNC only reports messages changed since our highestmodseq.
+                if (chunk.truncated && chunk.syncedMinUID > chunkMinUID && chunk.syncedMinUID < syncedMinUID) {
+                    chunkMinUID = chunk.syncedMinUID;
+                }
+                localStatus[LS_SYNCED_MIN_UID] = chunkMinUID;
+                syncedMinUID = chunkMinUID;
+
+                if (chunkMinUID <= 1) {
+                    if (cleanupState == 2) {
+                        // A UID was skipped during this UIDVALIDITY rebuild walk, so a placement
+                        // still at UID 0 may belong to that unread UID. Leave lastDeep at 0 so the
+                        // next background pass runs a full 1:* scan before deleting UID-0 leftovers.
+                        localStatus[LS_LAST_DEEP] = 0;
+                    } else if (!chunk.skipped) {
+                        // The walk just covered the whole folder cleanly, so record it as a completed
+                        // deep pass and delete any UID-0 leftovers from a truncated UIDVALIDITY rebuild.
+                        localStatus[LS_LAST_DEEP] = time(0);
+                        processor->deleteUnassignedPlacements(*folder);
+                        if (cleanupState != 0) {
+                            cleanupState = 0;
+                            localStatus[LS_UIDVALIDITY_CLEANUP] = 0;
+                        }
+                    } else {
+                        localStatus[LS_LAST_DEEP] = 0;
+                    }
+                }
             }
-            localStatus[LS_SYNCED_MIN_UID] = chunkMinUID;
-            syncedMinUID = chunkMinUID;
 
-            if (chunkMinUID <= 1) {
-                // The walk just covered the whole folder, so record it as a completed deep pass.
-                // Without this a brand new account immediately follows initial sync with a
-                // redundant full-folder scan, because lastDeep is still 0 on the CONDSTORE branch.
-                localStatus[LS_LAST_DEEP] = time(0);
-                // Every UID has now been fetched once, so a placement still at UID 0 (the tail
-                // of a truncated UIDVALIDITY rebuild) is a copy the server no longer has.
-                processor->deleteUnassignedPlacements(*folder);
-            }
-        }
+            // A folder still walking down towards UID 1 has copies this pass has not recorded,
+            // so the sweep cannot tell a copy that moved into it from one the server dropped.
+            // Same reasoning as the truncation guards below, for the other way a pass can end
+            // without having seen a folder's whole range.
+            covered = (syncedMinUID <= 1) && !walkSkipped && (cleanupState == 0);
 
-        // A folder still walking down towards UID 1 has copies this pass has not recorded,
-        // so the sweep cannot tell a copy that moved into it from one the server dropped.
-        // Same reasoning as the truncation guards below, for the other way a pass can end
-        // without having seen a folder's whole range.
-        covered = (syncedMinUID <= 1);
+            // Step 3: A) Retrieve new messages  B) update existing messages  C) delete missing messages
+            // CONDSTORE, when available, does A + B.
+            // XYZRESYNC, when available, does C
+            if (hasCondstore && hasQResync) {
+                // Hooray! We never need to fetch the entire range to sync. Just look at
+                // highestmodseq / uidnext and sync if we need to.
+                bool condstoreSkipped = syncFolderChangesViaCondstore(*folder, remoteStatus, true);
+                covered = covered && !condstoreSkipped;
 
-        // Step 3: A) Retrieve new messages  B) update existing messages  C) delete missing messages
-        // CONDSTORE, when available, does A + B.
-        // XYZRESYNC, when available, does C
-        if (hasCondstore && hasQResync) {
-            // Hooray! We never need to fetch the entire range to sync. Just look at
-            // highestmodseq / uidnext and sync if we need to.
-            syncFolderChangesViaCondstore(*folder, remoteStatus, true);
+                // ...with one caveat: CONDSTORE only reports messages whose modseq changed since ours,
+                // so a message we failed to ingest during the initial sync is never mentioned again and
+                // stays missing forever. Once the initial sync has reached UID 1, run a cheap
+                // attributes-only pass over the whole folder occasionally to notice and repair any gaps.
+                time_t lastDeep = localStatus.count(LS_LAST_DEEP) && localStatus[LS_LAST_DEEP].is_number()
+                                    ? localStatus[LS_LAST_DEEP].get<time_t>() : 0;
+                if ((syncedMinUID <= 1) && (iterationsSinceLaunch > 0) &&
+                    (time(0) - lastDeep > CONDSTORE_GAP_SCAN_INTERVAL)) {
+                    // Note: a failure here must not abort the whole folder loop. This scan is a
+                    // consistency check on top of an otherwise complete CONDSTORE sync, and letting it
+                    // throw would skip every folder after this one and retry forever.
+                    try {
+                        auto deep = syncFolderUIDRange(*folder, RangeMake(1, UINT64_MAX), false);
+                        if (!deep.truncated && !deep.skipped && cleanupState != 0) {
+                            processor->deleteUnassignedPlacements(*folder);
+                            cleanupState = 0;
+                            localStatus[LS_UIDVALIDITY_CLEANUP] = 0;
+                            covered = !condstoreSkipped;
+                        }
+                        covered = covered && !deep.truncated && !deep.skipped;
+                        // If there were more gaps than one pass can fill, leave lastDeep alone so we
+                        // come back immediately rather than in another day - but only while the
+                        // backlog is actually shrinking.
+                        if (shouldRetryTruncatedScan(*folder, deep)) {
+                            deepScanIncomplete = true;
+                        } else {
+                            localStatus[LS_LAST_DEEP] = time(0);
+                        }
+                    } catch (SyncException & ex) {
+                        if (isSessionOrAccountException(ex)) {
+                            throw;
+                        }
+                        logger->warn("- {}: gap scan failed ({}), will retry after the normal interval.",
+                                     folder->path(), ex.toJSON().dump());
+                        localStatus[LS_LAST_DEEP] = time(0);
+                        covered = false;
+                    }
+                }
 
-            // ...with one caveat: CONDSTORE only reports messages whose modseq changed since ours,
-            // so a message we failed to ingest during the initial sync is never mentioned again and
-            // stays missing forever. Once the initial sync has reached UID 1, run a cheap
-            // attributes-only pass over the whole folder occasionally to notice and repair any gaps.
-            time_t lastDeep = localStatus.count(LS_LAST_DEEP) && localStatus[LS_LAST_DEEP].is_number()
-                                ? localStatus[LS_LAST_DEEP].get<time_t>() : 0;
-            if ((syncedMinUID <= 1) && (iterationsSinceLaunch > 0) &&
-                (time(0) - lastDeep > CONDSTORE_GAP_SCAN_INTERVAL)) {
-                // Note: a failure here must not abort the whole folder loop. This scan is a
-                // consistency check on top of an otherwise complete CONDSTORE sync, and letting it
-                // throw would skip every folder after this one and retry forever.
-                try {
-                    auto deep = syncFolderUIDRange(*folder, RangeMake(1, UINT64_MAX), false);
-                    covered = covered && !deep.truncated;
-                    // If there were more gaps than one pass can fill, leave lastDeep alone so we
-                    // come back immediately rather than in another day - but only while the
-                    // backlog is actually shrinking.
+                // CHANGEDSINCE advances highestmodseq/uidnext past any UID skipped on this pass,
+                // so backdate lastDeep to retry via the gap scan on the next background pass
+                // rather than waiting 24h; if the UID is permanently broken, that gap scan writes
+                // lastDeep = time(0) above and backs off.
+                if (condstoreSkipped) {
+                    localStatus[LS_LAST_DEEP] = 0;
+                }
+            } else {
+                uint32_t remoteUidnext = remoteStatus.uidNext();
+                uint32_t localUidnext = localStatus[LS_UIDNEXT].get<uint32_t>();
+                bool newMessages = remoteUidnext > localUidnext;
+                bool timeForDeepScan = countsChanged ||
+                                       ((iterationsSinceLaunch > 0) &&
+                                        (time(0) - localStatus[LS_LAST_DEEP].get<time_t>() > DEEP_SCAN_INTERVAL));
+                bool timeForShallowScan = !timeForDeepScan && (time(0) - localStatus[LS_LAST_SHALLOW].get<time_t>() > SHALLOW_SCAN_INTERVAL);
+
+                // Okay. If there are new messages in the folder (UIDnext has increased), do a heavy fetch of
+                // those /AND/ get the bodies. This ensures people see both very quickly, which is important.
+                //
+                // This could potentially grab zillions of messages, in which case syncFolderUIDRange will
+                // bail out and the next "deep" scan will pick up the ones we skipped.
+                //
+                bool newMessagesSkipped = false;
+                if (newMessages) {
+                    vector<SyncedMessage> synced{};
+                    auto fetched = syncFolderUIDRange(*folder, RangeMake(localUidnext, remoteUidnext - localUidnext), true, &synced);
+                    // A truncated fetch leaves uidnext where it is so the next pass comes back for
+                    // the remainder; otherwise the same range would be re-fetched on every pass
+                    // until the next shallow scan, and on a server without QRESYNC that repeat FETCH
+                    // is what resurrects a copy the foreground connection has just moved out.
+                    if (!fetched.truncated) {
+                        localStatus[LS_UIDNEXT] = remoteUidnext;
+                    } else {
+                        covered = false;
+                    }
+                    newMessagesSkipped = fetched.skipped;
+                    covered = covered && !fetched.skipped;
+                    
+                    if ((folder->role() == "inbox") || (folder->role() == "all")) {
+                        // download the newest (highest UID) bodies first
+                        std::sort(synced.begin(), synced.end(), [](const SyncedMessage & a, const SyncedMessage & b) {
+                            return a.uid > b.uid;
+                        });
+                        // The range also holds messages moved into the folder, whose bodies are
+                        // usually stored already.
+                        SQLite::Statement bodyStored(store->db(), "SELECT 1 FROM MessageBody WHERE id = ? AND value IS NOT NULL");
+                        int count = 0;
+                        for (auto & entry : synced) {
+                            if (!entry.message->isInInbox(store)) {
+                                continue; // skip "all mail" that is not in inbox
+                            }
+                            bodyStored.bind(1, entry.message->id());
+                            bool stored = bodyStored.executeStep();
+                            bodyStored.reset();
+                            if (stored) {
+                                continue;
+                            }
+                            syncMessageBody(entry.message.get(), folder.get());
+                            if (count++ > 30) { break; }
+                        }
+                    }
+                }
+                
+                if (timeForShallowScan) {
+                    // note: we use local uidnext here, because we just fetched everything between
+                    // localUIDNext and remoteUIDNext so fetching that section again would just slow us down.
+                    uint32_t bottomUID = store->fetchMessageUIDAtDepth(*folder, 399, localUidnext);
+                    if (bottomUID < syncedMinUID) {
+                        bottomUID = syncedMinUID;
+                    }
+                    // Guard against underflow if remoteUidnext <= bottomUID (server inconsistency)
+                    if (remoteUidnext > bottomUID) {
+                        auto shallow = syncFolderUIDRange(*folder, RangeMake(bottomUID, remoteUidnext - bottomUID), false);
+                        covered = covered && !shallow.truncated && !shallow.skipped;
+                    }
+                    localStatus[LS_LAST_SHALLOW] = time(0);
+                    localStatus[LS_UIDNEXT] = remoteUidnext;
+                }
+                
+                if (timeForDeepScan) {
+                    auto deep = syncFolderUIDRange(*folder, RangeMake(syncedMinUID, UINT64_MAX), false);
+                    if (syncedMinUID == 0) {
+                        syncedMinUID = 1;
+                        localStatus[LS_SYNCED_MIN_UID] = 1;
+                    }
+                    if (!deep.truncated && !deep.skipped && syncedMinUID <= 1 && cleanupState != 0) {
+                        processor->deleteUnassignedPlacements(*folder);
+                        cleanupState = 0;
+                        localStatus[LS_UIDVALIDITY_CLEANUP] = 0;
+                        covered = !newMessagesSkipped;
+                    }
+                    covered = covered && !deep.truncated && !deep.skipped;
+                    localStatus[LS_LAST_SHALLOW] = time(0);
+                    localStatus[LS_UIDNEXT] = remoteUidnext;
+                    // Only this records the modseq a limited CHANGEDSINCE left behind (#208). The scan read every
+                    // flag after STATUS; UIDs a truncated scan defers are found again by comparing flags, not modseq.
+                    localStatus[LS_HIGHESTMODSEQ] = remoteStatus.highestModSeqValue();
+                    // Only mark the deep scan done if it got through the backlog. Otherwise keep
+                    // scanning on subsequent iterations instead of waiting out DEEP_SCAN_INTERVAL
+                    // between every MAX_FULL_HEADERS_REQUEST_SIZE messages.
                     if (shouldRetryTruncatedScan(*folder, deep)) {
                         deepScanIncomplete = true;
                     } else {
                         localStatus[LS_LAST_DEEP] = time(0);
                     }
-                } catch (SyncException & ex) {
-                    logger->warn("- {}: gap scan failed ({}), will retry after the normal interval.",
-                                 folder->path(), ex.toJSON().dump());
-                    localStatus[LS_LAST_DEEP] = time(0);
-                    covered = false;
+                }
+                if (newMessagesSkipped) {
+                    localStatus[LS_LAST_DEEP] = 0;
                 }
             }
-        } else {
-            uint32_t remoteUidnext = remoteStatus.uidNext();
-            uint32_t localUidnext = localStatus[LS_UIDNEXT].get<uint32_t>();
-            bool newMessages = remoteUidnext > localUidnext;
-            bool timeForDeepScan = countsChanged ||
-                                   ((iterationsSinceLaunch > 0) &&
-                                    (time(0) - localStatus[LS_LAST_DEEP].get<time_t>() > DEEP_SCAN_INTERVAL));
-            bool timeForShallowScan = !timeForDeepScan && (time(0) - localStatus[LS_LAST_SHALLOW].get<time_t>() > SHALLOW_SCAN_INTERVAL);
 
-            // Okay. If there are new messages in the folder (UIDnext has increased), do a heavy fetch of
-            // those /AND/ get the bodies. This ensures people see both very quickly, which is important.
-            //
-            // This could potentially grab zillions of messages, in which case syncFolderUIDRange will
-            // bail out and the next "deep" scan will pick up the ones we skipped.
-            //
-            if (newMessages) {
-                vector<SyncedMessage> synced{};
-                auto fetched = syncFolderUIDRange(*folder, RangeMake(localUidnext, remoteUidnext - localUidnext), true, &synced);
-                // A truncated fetch leaves uidnext where it is so the next pass comes back for
-                // the remainder; otherwise the same range would be re-fetched on every pass
-                // until the next shallow scan, and on a server without QRESYNC that repeat FETCH
-                // is what resurrects a copy the foreground connection has just moved out.
-                if (!fetched.truncated) {
-                    localStatus[LS_UIDNEXT] = remoteUidnext;
-                } else {
-                    covered = false;
-                }
-                
-                if ((folder->role() == "inbox") || (folder->role() == "all")) {
-                    // download the newest (highest UID) bodies first
-                    std::sort(synced.begin(), synced.end(), [](const SyncedMessage & a, const SyncedMessage & b) {
-                        return a.uid > b.uid;
-                    });
-                    // The range also holds messages moved into the folder, whose bodies are
-                    // usually stored already.
-                    SQLite::Statement bodyStored(store->db(), "SELECT 1 FROM MessageBody WHERE id = ? AND value IS NOT NULL");
-                    int count = 0;
-                    for (auto & entry : synced) {
-                        if (!entry.message->isInInbox(store)) {
-                            continue; // skip "all mail" that is not in inbox
-                        }
-                        bodyStored.bind(1, entry.message->id());
-                        bool stored = bodyStored.executeStep();
-                        bodyStored.reset();
-                        if (stored) {
-                            continue;
-                        }
-                        syncMessageBody(entry.message.get(), folder.get());
-                        if (count++ > 30) { break; }
-                    }
-                }
+            localStatus[LS_MESSAGE_COUNT] = remoteStatus.messageCount();
+            localStatus[LS_UNSEEN_COUNT] = remoteStatus.unseenCount();
+            localStatus[LS_RECENT_COUNT] = remoteStatus.recentCount();
+            
+            bool moreToDo = false;
+
+            // Retrieve some message bodies. We do this concurrently with the full header
+            // scan so the user sees snippets on some messages quickly.
+            if (syncMessageBodies(*folder, remoteStatus)) {
+                moreToDo = true;
+            }
+            if (syncedMinUID > 1) {
+                moreToDo = true;
+            }
+            if (deepScanIncomplete) {
+                moreToDo = true;
             }
             
-            if (timeForShallowScan) {
-                // note: we use local uidnext here, because we just fetched everything between
-                // localUIDNext and remoteUIDNext so fetching that section again would just slow us down.
-                uint32_t bottomUID = store->fetchMessageUIDAtDepth(*folder, 399, localUidnext);
-                if (bottomUID < syncedMinUID) {
-                    bottomUID = syncedMinUID;
-                }
-                // Guard against underflow if remoteUidnext <= bottomUID (server inconsistency)
-                if (remoteUidnext > bottomUID) {
-                    auto shallow = syncFolderUIDRange(*folder, RangeMake(bottomUID, remoteUidnext - bottomUID), false);
-                    covered = covered && !shallow.truncated;
-                }
-                localStatus[LS_LAST_SHALLOW] = time(0);
-                localStatus[LS_UIDNEXT] = remoteUidnext;
+            // Update cache metrics and cleanup bodies we don't want anymore.
+            // these queries are expensive so we do this infrequently and increment
+            // blindly as we download bodies.
+            time_t lastCleanup = localStatus.count(LS_LAST_CLEANUP) ? localStatus[LS_LAST_CLEANUP].get<time_t>() : 0;
+            // Note: <= 1, not == 1. syncedMinUID is seeded from UIDNEXT, which some servers report as
+            // 0, and only the non-CONDSTORE deep scan normalises 0 to 1 - so on a CONDSTORE folder it
+            // can sit at 0 forever, and == 1 would mean the body cache is never trimmed and
+            // LS_BODIES_WANTED (the UI's progress denominator) is never written.
+            if (syncedMinUID <= 1 && (time(0) - lastCleanup > CACHE_CLEANUP_INTERVAL)) {
+                cleanMessageCache(*folder);
+                localStatus[LS_LAST_CLEANUP] = time(0);
             }
-            
-            if (timeForDeepScan) {
-                auto deep = syncFolderUIDRange(*folder, RangeMake(syncedMinUID, UINT64_MAX), false);
-                covered = covered && !deep.truncated;
-                if (syncedMinUID == 0) {
-                    syncedMinUID = 1;
-                    localStatus[LS_SYNCED_MIN_UID] = 1;
-                }
-                localStatus[LS_LAST_SHALLOW] = time(0);
-                localStatus[LS_UIDNEXT] = remoteUidnext;
-                // Only this records the modseq a limited CHANGEDSINCE left behind (#208). The scan read every
-                // flag after STATUS; UIDs a truncated scan defers are found again by comparing flags, not modseq.
-                localStatus[LS_HIGHESTMODSEQ] = remoteStatus.highestModSeqValue();
-                // Only mark the deep scan done if it got through the backlog. Otherwise keep
-                // scanning on subsequent iterations instead of waiting out DEEP_SCAN_INTERVAL
-                // between every MAX_FULL_HEADERS_REQUEST_SIZE messages.
-                if (shouldRetryTruncatedScan(*folder, deep)) {
-                    deepScanIncomplete = true;
-                } else {
-                    localStatus[LS_LAST_DEEP] = time(0);
-                }
+
+            // Save a general flag that indicates whether we're still doing stuff
+            // like syncing message bodies. Set to true below.
+            localStatus[LS_BUSY] = moreToDo;
+            syncAgainImmediately = syncAgainImmediately || moreToDo;
+
+            // Save the folder - note that helper methods above mutated localStatus.
+            // Avoid the save if we can, because this creates a lot of noise in the client.
+            store->saveFolderStatus(folder.get(), initialLocalStatus);
+            recordCoverage(*folder, covered, syncedMinUID < walkStartUID);
+        } catch (SyncException & ex) {
+            if (isSessionOrAccountException(ex)) {
+                throw;
             }
+            logger->warn("-X SyncNow: syncing folder {} failed ({}), skipping...",
+                         folder->path(), ex.toJSON().dump());
+            folder->localStatus() = initialLocalStatus;
+            folder->localStatus()[LS_BUSY] = false;
+            store->saveFolderStatus(folder.get(), initialLocalStatus);
+            recordCoverage(*folder, false);
         }
-
-        localStatus[LS_MESSAGE_COUNT] = remoteStatus.messageCount();
-        localStatus[LS_UNSEEN_COUNT] = remoteStatus.unseenCount();
-        localStatus[LS_RECENT_COUNT] = remoteStatus.recentCount();
-        
-        bool moreToDo = false;
-
-        // Retrieve some message bodies. We do this concurrently with the full header
-        // scan so the user sees snippets on some messages quickly.
-        if (syncMessageBodies(*folder, remoteStatus)) {
-            moreToDo = true;
-        }
-        if (syncedMinUID > 1) {
-            moreToDo = true;
-        }
-        if (deepScanIncomplete) {
-            moreToDo = true;
-        }
-        
-        // Update cache metrics and cleanup bodies we don't want anymore.
-        // these queries are expensive so we do this infrequently and increment
-        // blindly as we download bodies.
-        time_t lastCleanup = localStatus.count(LS_LAST_CLEANUP) ? localStatus[LS_LAST_CLEANUP].get<time_t>() : 0;
-        // Note: <= 1, not == 1. syncedMinUID is seeded from UIDNEXT, which some servers report as
-        // 0, and only the non-CONDSTORE deep scan normalises 0 to 1 - so on a CONDSTORE folder it
-        // can sit at 0 forever, and == 1 would mean the body cache is never trimmed and
-        // LS_BODIES_WANTED (the UI's progress denominator) is never written.
-        if (syncedMinUID <= 1 && (time(0) - lastCleanup > CACHE_CLEANUP_INTERVAL)) {
-            cleanMessageCache(*folder);
-            localStatus[LS_LAST_CLEANUP] = time(0);
-        }
-
-        // Save a general flag that indicates whether we're still doing stuff
-        // like syncing message bodies. Set to true below.
-        localStatus[LS_BUSY] = moreToDo;
-        syncAgainImmediately = syncAgainImmediately || moreToDo;
-
-        // Save the folder - note that helper methods above mutated localStatus.
-        // Avoid the save if we can, because this creates a lot of noise in the client.
-        store->saveFolderStatus(folder.get(), initialLocalStatus);
-        recordCoverage(*folder, covered, syncedMinUID < walkStartUID);
     }
     
     for (auto & folder : folders) {
@@ -1212,6 +1339,136 @@ bool SyncWorker::shouldRetryTruncatedScan(Folder & folder, UIDRangeSyncResult co
     return draining;
 }
 
+/*
+ Fetches messages for a sorted, bounded UID list, bisecting any multi-UID request that fails
+ with ErrorParse or ErrorFetch so one broken message never stalls the batch
+ (community.getmailspring.com/t/14804). When a single UID fails with ErrorParse on an
+ ENVELOPE request, retries that UID with BODY.PEEK[HEADER] so malformed server ENVELOPEs
+ still ingest from the raw RFC 5322 headers. Connection and sign-in errors propagate.
+ */
+Array * SyncWorker::fetchMessagesByUIDIsolated(Folder & folder,
+                                               IMAPMessagesRequestKind kind,
+                                               const std::vector<uint32_t> & uids,
+                                               std::set<uint32_t> & skippedUIDs,
+                                               bool & hitMessageLimit,
+                                               const char * context,
+                                               bool skipInitialBatchAttempt)
+{
+    if (uids.empty()) {
+        return Array::array();
+    }
+
+    String path(AS_MCSTR(folder.path()));
+    IMAPProgress cb;
+    Array * collected = Array::array();
+    size_t okCount = 0;
+    size_t consecutiveSingleFailures = 0;
+    ErrorCode lastErr = ErrorCode::ErrorFetch;
+
+    std::function<void(size_t, size_t, bool)> bisect = [&](size_t lo, size_t hi, bool alreadyFailed) {
+        if (lo >= hi) {
+            return;
+        }
+
+        if (hi - lo > 1) {
+            if (!alreadyFailed) {
+                IndexSet * requestSet = IndexSet::indexSet();
+                for (size_t i = lo; i < hi; i++) {
+                    requestSet->addIndex(uids[i]);
+                }
+                ErrorCode err = ErrorCode::ErrorNone;
+                Array * remote = session.fetchMessagesByUID(&path, kind, requestSet, &cb, &err);
+                if (err == ErrorCode::ErrorNone) {
+                    okCount++;
+                    consecutiveSingleFailures = 0;
+                    if (session.lastResponseHitMessageLimit()) {
+                        hitMessageLimit = true;
+                    }
+                    if (remote != nullptr) {
+                        collected->addObjectsFromArray(remote);
+                    }
+                    return;
+                }
+                if (err != ErrorCode::ErrorParse && err != ErrorCode::ErrorFetch) {
+                    throw SyncException(err, context);
+                }
+                lastErr = err;
+                logger->warn("- {}: batch fetch of {} UID(s) ({}..{}) failed ({}), isolating...",
+                             folder.path(), hi - lo, uids[lo], uids[hi - 1], ErrorCodeToTypeMap[err]);
+            }
+
+            size_t mid = lo + (hi - lo) / 2;
+            bisect(lo, mid, false);
+            bisect(mid, hi, false);
+            return;
+        }
+
+        uint32_t uid = uids[lo];
+        IndexSet * singleSet = IndexSet::indexSetWithIndex(uid);
+        ErrorCode err = ErrorCode::ErrorNone;
+        Array * remote = session.fetchMessagesByUID(&path, kind, singleSet, &cb, &err);
+        if (err == ErrorCode::ErrorNone) {
+            okCount++;
+            consecutiveSingleFailures = 0;
+            if (session.lastResponseHitMessageLimit()) {
+                hitMessageLimit = true;
+            }
+            if (remote != nullptr) {
+                collected->addObjectsFromArray(remote);
+            }
+            return;
+        }
+        if (err != ErrorCode::ErrorParse && err != ErrorCode::ErrorFetch) {
+            throw SyncException(err, context);
+        }
+
+        if (err == ErrorCode::ErrorParse && (kind & IMAPMessagesRequestKindHeaders) != 0) {
+            IMAPMessagesRequestKind rawHeadersKind = (IMAPMessagesRequestKind)(
+                (kind & ~IMAPMessagesRequestKindHeaders) |
+                IMAPMessagesRequestKindFullHeaders |
+                IMAPMessagesRequestKindAllHeaders
+            );
+            logger->warn("- {}: ENVELOPE parse failed for UID {}, retrying with BODY.PEEK[HEADER]",
+                         folder.path(), uid);
+            ErrorCode rawErr = ErrorCode::ErrorNone;
+            Array * rawRemote = session.fetchMessagesByUID(&path, rawHeadersKind, singleSet, &cb, &rawErr);
+            if (rawErr == ErrorCode::ErrorNone && rawRemote != nullptr) {
+                okCount++;
+                consecutiveSingleFailures = 0;
+                collected->addObjectsFromArray(rawRemote);
+                return;
+            }
+            if (rawErr != ErrorCode::ErrorNone && rawErr != ErrorCode::ErrorParse && rawErr != ErrorCode::ErrorFetch) {
+                throw SyncException(rawErr, string(context) + " (raw headers)");
+            }
+            err = rawErr;
+        }
+
+        lastErr = err;
+        consecutiveSingleFailures++;
+        // A folder-wide `NO` (e.g. [UNAVAILABLE], throttling, or corrupt mailbox index) fails
+        // every UID; abort rather than turning a 1,024-UID range into ~2,048 sequential requests
+        // and marking the whole range skipped.
+        if (consecutiveSingleFailures >= MAX_CONSECUTIVE_ISOLATION_FAILURES) {
+            logger->warn("-X {}: aborting UID isolation after {} consecutive individual fetch failures ({})",
+                         folder.path(), consecutiveSingleFailures, ErrorCodeToTypeMap[err]);
+            throw SyncException(err, context);
+        }
+
+        logger->warn("-X {}: skipping UID {} after individual fetch failed ({})",
+                     folder.path(), uid, ErrorCodeToTypeMap[err]);
+        skippedUIDs.insert(uid);
+    };
+
+    bisect(0, uids.size(), skipInitialBatchAttempt && uids.size() > 1);
+    if (uids.size() > 1 && okCount == 0 && !skippedUIDs.empty()) {
+        logger->warn("-X {}: all {} UID fetch(es) in batch failed ({}), treating as folder error",
+                     folder.path(), uids.size(), ErrorCodeToTypeMap[lastErr]);
+        throw SyncException(lastErr, context);
+    }
+    return collected;
+}
+
 SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, Range range, bool heavyInitialRequest, vector<SyncedMessage> * syncedMessages)
 {
     std::string remotePath = folder.path();
@@ -1267,8 +1524,45 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
     // Step 2: Fetch the remote attributes (unread, starred, etc.) for the same UID range
     time_t syncDataTimestamp = time(0);
     auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), heavyInitialRequest);
+    std::set<uint32_t> skippedUIDs {};
+    bool hitMessageLimit = false;
     Array * remote = session.fetchMessagesByUID(&path, kind, set, &cb, &err);
-    if (err) {
+    if (err == ErrorNone) {
+        hitMessageLimit = session.lastResponseHitMessageLimit();
+    } else if (range.length <= MAX_FULL_HEADERS_REQUEST_SIZE && (err == ErrorParse || err == ErrorFetch)) {
+        // Probe attributes-only first on heavy requests so a sparse UID range only bisects UIDs
+        // that exist on the server; fall back to bisecting the bounded integer range if
+        // attributes-only is also refused (or was already the failing request).
+        logger->warn("- {}: range fetch {} (heavy={}) failed ({}), isolating...",
+                     remotePath, rangeDesc, heavyInitialRequest, ErrorCodeToTypeMap[err]);
+        vector<uint32_t> candidateUIDs {};
+        bool populateBoundedRange = !heavyInitialRequest;
+        if (heavyInitialRequest) {
+            auto lightKind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), false);
+            ErrorCode lightErr = ErrorCode::ErrorNone;
+            Array * lightRemote = session.fetchMessagesByUID(&path, lightKind, set, &cb, &lightErr);
+            if (lightErr == ErrorNone && lightRemote != nullptr) {
+                hitMessageLimit = session.lastResponseHitMessageLimit();
+                for (unsigned int ii = 0; ii < lightRemote->count(); ii++) {
+                    candidateUIDs.push_back(((IMAPMessage *)lightRemote->objectAtIndex(ii))->uid());
+                }
+                std::sort(candidateUIDs.begin(), candidateUIDs.end());
+            } else if (lightErr != ErrorParse && lightErr != ErrorFetch) {
+                throw SyncException(lightErr, "syncFolderUIDRange - fetchMessagesByUID (light)");
+            } else {
+                populateBoundedRange = true;
+            }
+        }
+        if (populateBoundedRange) {
+            uint64_t right = RangeRightBound(range);
+            for (uint64_t uid = range.location; uid <= right; uid++) {
+                candidateUIDs.push_back((uint32_t)uid);
+            }
+        }
+        remote = fetchMessagesByUIDIsolated(folder, kind, candidateUIDs, skippedUIDs, hitMessageLimit,
+                                            "syncFolderUIDRange - fetchMessagesByUID",
+                                            candidateUIDs.size() > 1);
+    } else {
         throw SyncException(err, "syncFolderUIDRange - fetchMessagesByUID");
     }
 
@@ -1276,7 +1570,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
     // messages than the limit for only the highest-UID ones, flagged by [MESSAGELIMIT] on the
     // tagged OK. Copies below the lowest UID returned were not looked at, so they are not gone.
     uint32_t scannedMinUID = 0;
-    if (session.lastResponseHitMessageLimit() && remote->count() > 0) {
+    if (hitMessageLimit && remote->count() > 0) {
         scannedMinUID = UINT32_MAX;
         for (unsigned int ii = 0; ii < remote->count(); ii++) {
             scannedMinUID = min(scannedMinUID, ((IMAPMessage *)remote->objectAtIndex(ii))->uid());
@@ -1376,17 +1670,11 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
 
         logger->info("- Fetching full headers for {} (of {} needed)", heavyNeededUIDs.size(), heavyNeededIdeal);
 
-        IndexSet * heavyNeeded = IndexSet::indexSet();
-        for (uint32_t uid : heavyNeededUIDs) {
-            heavyNeeded->addIndex(uid);
-        }
-
         syncDataTimestamp = time(0);
         auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), true);
-        remote = session.fetchMessagesByUID(&path, kind, heavyNeeded, &cb, &err);
-        if (err != ErrorNone) {
-            throw SyncException(err, "syncFolderUIDRange - fetchMessagesByUID (heavy)");
-        }
+        bool heavyHitLimit = false;
+        remote = fetchMessagesByUIDIsolated(folder, kind, heavyNeededUIDs, skippedUIDs, heavyHitLimit,
+                                            "syncFolderUIDRange - fetchMessagesByUID (heavy)");
         lastSleep = std::chrono::steady_clock::now();
         for (int ii = ((int)remote->count()) - 1; ii >= 0; ii--) {
             yieldToOtherWriters();
@@ -1396,6 +1684,14 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
                 syncedMessages->push_back({local, remoteMsg->uid()});
             }
             remote->removeLastObject();
+        }
+    }
+
+    if (!skippedUIDs.empty()) {
+        result.skipped = true;
+        // Never treat a UID whose individual fetch failed as vanished from the server.
+        for (uint32_t uid : skippedUIDs) {
+            local.erase(uid);
         }
     }
 
@@ -1432,7 +1728,7 @@ void SyncWorker::noopSelectedFolder()
     }
 }
 
-void SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus & remoteStatus, bool mustSyncAll)
+bool SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus & remoteStatus, bool mustSyncAll)
 {
     // allocated mailcore objects freed when `pool` is removed from the stack
     AutoreleasePool pool;
@@ -1452,7 +1748,7 @@ void SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus
     deleteVanishedUIDs(folder, session.takeVanishedMessages(&path), "this connection");
 
     if (modseq == remoteModseq && uidnext == remoteUIDNext) {
-        return;
+        return false;
     }
 
     // A folder that has never held a message has nothing to report, and `1:0` would go on
@@ -1460,7 +1756,7 @@ void SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus
     if (remoteUIDNext == 1) {
         folder.localStatus()[LS_UIDNEXT] = remoteUIDNext;
         folder.localStatus()[LS_HIGHESTMODSEQ] = remoteModseq;
-        return;
+        return false;
     }
 
     // The set must end at an explicit UID, not `*`: RFC 7162 §3.2.6 limits VANISHED to UIDs
@@ -1490,14 +1786,144 @@ void SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus
 
     auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), true);
     IMAPSyncResult * result = session.syncMessagesByUID(&path, kind, uids, modseq, &cb, &err);
-    if (err != ErrorCode::ErrorNone) {
+    Array * modifiedOrAdded = nullptr;
+    IndexSet * vanished = nullptr;
+    std::set<uint32_t> skippedUIDs {};
+
+    if (err == ErrorCode::ErrorNone) {
+        modifiedOrAdded = result->modifiedOrAddedMessages();
+        vanished = result->vanishedMessages();
+    } else if (err == ErrorCode::ErrorParse || err == ErrorCode::ErrorFetch) {
+        logger->warn("syncFolderChangesViaCondstore - {}: heavy CHANGEDSINCE fetch failed ({}), isolating...",
+                     folder.path(), ErrorCodeToTypeMap[err]);
+        auto lightKind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), false);
+        ErrorCode lightErr = ErrorCode::ErrorNone;
+        IMAPSyncResult * lightResult = session.syncMessagesByUID(&path, lightKind, uids, modseq, &cb, &lightErr);
+        if (lightErr == ErrorCode::ErrorNone && lightResult != nullptr) {
+            vanished = lightResult->vanishedMessages();
+            Array * changedLight = lightResult->modifiedOrAddedMessages();
+            vector<uint32_t> changedUIDs {};
+            for (unsigned int ii = 0; ii < changedLight->count(); ii++) {
+                changedUIDs.push_back(((IMAPMessage *)changedLight->objectAtIndex(ii))->uid());
+            }
+            std::sort(changedUIDs.begin(), changedUIDs.end());
+            modifiedOrAdded = Array::array();
+            bool unusedLimit = false;
+            for (const auto & chunk : MailUtils::chunksOfVector(changedUIDs, MAX_FULL_HEADERS_REQUEST_SIZE)) {
+                Array * chunkMsgs = fetchMessagesByUIDIsolated(folder, kind, chunk, skippedUIDs, unusedLimit,
+                                                               "syncFolderChangesViaCondstore - fetchMessagesByUID");
+                modifiedOrAdded->addObjectsFromArray(chunkMsgs);
+            }
+        } else if ((lightErr == ErrorCode::ErrorParse || lightErr == ErrorCode::ErrorFetch) &&
+                   topUID != UINT64_MAX && topUID >= bottomUID &&
+                   (topUID - bottomUID) <= MAX_FULL_HEADERS_REQUEST_SIZE) {
+            vector<uint32_t> candidateUIDs {};
+            for (uint64_t uid = bottomUID; uid <= topUID; uid++) {
+                candidateUIDs.push_back((uint32_t)uid);
+            }
+            modifiedOrAdded = Array::array();
+            IndexSet * accVanished = IndexSet::indexSet();
+            size_t okCount = 0;
+            size_t consecutiveSingleFailures = 0;
+            ErrorCode lastErr = lightErr;
+            std::function<void(size_t, size_t, bool)> bisectSync = [&](size_t lo, size_t hi, bool alreadyFailed) {
+                if (lo >= hi) {
+                    return;
+                }
+                if (hi - lo > 1) {
+                    if (!alreadyFailed) {
+                        IndexSet * subSet = IndexSet::indexSet();
+                        for (size_t i = lo; i < hi; i++) {
+                            subSet->addIndex(candidateUIDs[i]);
+                        }
+                        ErrorCode subErr = ErrorCode::ErrorNone;
+                        IMAPSyncResult * subRes = session.syncMessagesByUID(&path, kind, subSet, modseq, &cb, &subErr);
+                        if (subErr == ErrorCode::ErrorNone && subRes != nullptr) {
+                            okCount++;
+                            consecutiveSingleFailures = 0;
+                            modifiedOrAdded->addObjectsFromArray(subRes->modifiedOrAddedMessages());
+                            if (subRes->vanishedMessages() != nullptr) {
+                                accVanished->addIndexSet(subRes->vanishedMessages());
+                            }
+                            return;
+                        }
+                        if (subErr != ErrorCode::ErrorParse && subErr != ErrorCode::ErrorFetch) {
+                            throw SyncException(subErr, "syncFolderChangesViaCondstore - syncMessagesByUID");
+                        }
+                        lastErr = subErr;
+                    }
+                    size_t mid = lo + (hi - lo) / 2;
+                    bisectSync(lo, mid, false);
+                    bisectSync(mid, hi, false);
+                    return;
+                }
+
+                uint32_t uid = candidateUIDs[lo];
+                IndexSet * subSet = IndexSet::indexSetWithIndex(uid);
+                ErrorCode subErr = ErrorCode::ErrorNone;
+                IMAPSyncResult * subRes = session.syncMessagesByUID(&path, kind, subSet, modseq, &cb, &subErr);
+                if (subErr == ErrorCode::ErrorNone && subRes != nullptr) {
+                    okCount++;
+                    consecutiveSingleFailures = 0;
+                    modifiedOrAdded->addObjectsFromArray(subRes->modifiedOrAddedMessages());
+                    if (subRes->vanishedMessages() != nullptr) {
+                        accVanished->addIndexSet(subRes->vanishedMessages());
+                    }
+                    return;
+                }
+                if (subErr != ErrorCode::ErrorParse && subErr != ErrorCode::ErrorFetch) {
+                    throw SyncException(subErr, "syncFolderChangesViaCondstore - syncMessagesByUID");
+                }
+                if (subErr == ErrorCode::ErrorParse && (kind & IMAPMessagesRequestKindHeaders) != 0) {
+                    IMAPMessagesRequestKind rawKind = (IMAPMessagesRequestKind)(
+                        (kind & ~IMAPMessagesRequestKindHeaders) |
+                        IMAPMessagesRequestKindFullHeaders |
+                        IMAPMessagesRequestKindAllHeaders
+                    );
+                    logger->warn("- {}: ENVELOPE parse failed for UID {}, retrying with BODY.PEEK[HEADER]",
+                                 folder.path(), uid);
+                    ErrorCode rawErr = ErrorCode::ErrorNone;
+                    IMAPSyncResult * rawRes = session.syncMessagesByUID(&path, rawKind, subSet, modseq, &cb, &rawErr);
+                    if (rawErr == ErrorCode::ErrorNone && rawRes != nullptr) {
+                        okCount++;
+                        consecutiveSingleFailures = 0;
+                        modifiedOrAdded->addObjectsFromArray(rawRes->modifiedOrAddedMessages());
+                        if (rawRes->vanishedMessages() != nullptr) {
+                            accVanished->addIndexSet(rawRes->vanishedMessages());
+                        }
+                        return;
+                    }
+                    if (rawErr != ErrorCode::ErrorNone && rawErr != ErrorCode::ErrorParse && rawErr != ErrorCode::ErrorFetch) {
+                        throw SyncException(rawErr, "syncFolderChangesViaCondstore - syncMessagesByUID (raw headers)");
+                    }
+                    subErr = rawErr;
+                }
+                lastErr = subErr;
+                consecutiveSingleFailures++;
+                if (consecutiveSingleFailures >= MAX_CONSECUTIVE_ISOLATION_FAILURES) {
+                    logger->warn("-X {}: aborting CHANGEDSINCE isolation after {} consecutive individual failures ({})",
+                                 folder.path(), consecutiveSingleFailures, ErrorCodeToTypeMap[subErr]);
+                    throw SyncException(subErr, "syncFolderChangesViaCondstore - syncMessagesByUID");
+                }
+                logger->warn("-X {}: skipping UID {} after individual CHANGEDSINCE fetch failed ({})",
+                             folder.path(), uid, ErrorCodeToTypeMap[subErr]);
+                skippedUIDs.insert(uid);
+            };
+            bisectSync(0, candidateUIDs.size(), candidateUIDs.size() > 1);
+            if (candidateUIDs.size() > 1 && okCount == 0 && !skippedUIDs.empty()) {
+                logger->warn("-X {}: all {} CHANGEDSINCE fetch(es) failed ({}), treating as folder error",
+                             folder.path(), candidateUIDs.size(), ErrorCodeToTypeMap[lastErr]);
+                throw SyncException(lastErr, "syncFolderChangesViaCondstore - syncMessagesByUID");
+            }
+            vanished = accVanished;
+        } else {
+            throw SyncException(lightErr, "syncFolderChangesViaCondstore - syncMessagesByUID");
+        }
+    } else {
         throw SyncException(err, "syncFolderChangesViaCondstore - syncMessagesByUID");
     }
 
     // for modified messages, fetch local copy and apply changes
-    Array * modifiedOrAdded = result->modifiedOrAddedMessages();
-    IndexSet * vanished = result->vanishedMessages();
-    
     logger->info("syncFolderChangesViaCondstore - Changes since HMODSEQ {}: {} changed, {} vanished",
                  modseq, modifiedOrAdded->count(), (vanished != nullptr) ? vanished->count() : 0);
 
@@ -1521,6 +1947,8 @@ void SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus
     if (!limited) {
         folder.localStatus()[LS_HIGHESTMODSEQ] = remoteModseq;
     }
+
+    return !skippedUIDs.empty();
 }
 
 void SyncWorker::deleteVanishedUIDs(Folder & folder, IndexSet * vanished, const char * source) {

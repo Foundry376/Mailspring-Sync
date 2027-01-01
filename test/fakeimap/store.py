@@ -24,7 +24,7 @@ SYSTEM_FLAGS = {"\\Seen", "\\Answered", "\\Flagged", "\\Deleted", "\\Draft"}
 
 
 class Message:
-    __slots__ = ("uid", "flags", "modseq", "internaldate", "raw", "_parsed", "gm_msgid", "gm_thrid", "labels")
+    __slots__ = ("uid", "flags", "modseq", "internaldate", "raw", "_parsed", "raw_envelope", "gm_msgid", "gm_thrid", "labels")
 
     def __init__(self, uid: int, raw: bytes, flags: Iterable[str], modseq: int,
                  internaldate: Optional[datetime] = None):
@@ -34,6 +34,7 @@ class Message:
         self.modseq = modseq
         self.internaldate = internaldate or datetime.now(timezone.utc)
         self._parsed = None
+        self.raw_envelope: Optional[bytes] = None
         # Gmail personality only
         self.gm_msgid = 0
         self.gm_thrid = 0
@@ -368,6 +369,14 @@ class Store:
         with self.lock:
             mb = self.get(mailbox)
             mb.uidnext = max(mb.uidnext, value)
+
+    def set_envelope(self, mailbox: str, uid: int, raw_envelope: Optional[bytes]):
+        """Override the wire ENVELOPE returned for one UID while keeping its raw RFC 5322 headers."""
+        with self.lock:
+            m = self.get(mailbox).by_uid(uid)
+            if m is None:
+                raise KeyError(f"{mailbox} has no UID {uid}")
+            m.raw_envelope = raw_envelope
 
     def duplicate(self, src: str, uids: Iterable[int], dst: str, flags: Optional[Iterable[str]] = None) -> list:
         """A second physical copy of the same bytes in another mailbox, as Exchange auto-save,
